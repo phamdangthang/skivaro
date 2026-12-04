@@ -1,0 +1,12 @@
+{
+  "name": "skivaro-market",
+  "description": "Evaluate AI agent skills and session logs with a objective-driven dashboard and improvement loop",
+  "owner": { "name": "[PS] ファム ダン タン(ThangPD)" },
+  "plugins": [
+    {
+      "name": "skivaro",
+      "source": "./",
+      "description": "Audit, benchmark and compare Agent Skills and agent definitions; analyse Claude Code, Codex and omp logs for tokens, cost and tool failures; objective-driven dashboard and improvement loop."
+    }
+  ]
+}

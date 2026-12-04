@@ -1,0 +1,18 @@
+{"timestamp": "2026-01-02T00:00:00.000Z", "type": "session_meta", "payload": {"id": "cx-code-1", "cwd": "/work/code", "cli_version": "0.9"}}
+{"timestamp": "2026-01-02T00:00:00.100Z", "type": "turn_context", "payload": {"model": "gpt-x"}}
+{"timestamp": "2026-01-02T00:00:00.200Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>cwd</environment_context>"}]}}
+{"timestamp": "2026-01-02T00:00:00.300Z", "type": "event_msg", "payload": {"type": "user_message", "message": "# Context from my IDE setup:\n\n## Active file: a.py\n\n## My request for Codex:\nrefactor the parser"}}
+{"timestamp": "2026-01-02T00:00:01.000Z", "type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "c1", "input": "const r = await tools.exec_command({cmd:\"pytest -q\", yield_time_ms: 1});"}}
+{"timestamp": "2026-01-02T00:00:02.000Z", "type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "c1", "output": [{"type": "input_text", "text": "Script completed\nWall time 1.0 seconds\nOutput:\n"}, {"type": "input_text", "text": "{}"}]}}
+{"timestamp": "2026-01-02T00:00:03.000Z", "type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "c2", "input": "await tools.apply_patch(1)"}}
+{"timestamp": "2026-01-02T00:00:03.500Z", "type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "c2", "output": "Script failed\nWall time 0.0 seconds\nOutput:\n Script error:"}}
+{"timestamp": "2026-01-02T00:00:04.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "call_id": "c3", "arguments": "{\"cmd\":\"cat /s/demo-skill/SKILL.md\"}"}}
+{"timestamp": "2026-01-02T00:00:04.400Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c3", "output": "Chunk ID: ab12\nWall time: 0.1 seconds\nProcess exited with code 2\nOriginal token count: 5\nOutput:\nExit code: 0 quoted by the body"}}
+{"timestamp": "2026-01-02T00:00:05.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell_command", "call_id": "c4", "arguments": "{\"command\":\"ls\"}"}}
+{"timestamp": "2026-01-02T00:00:05.200Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c4", "output": "Exit code: 0\nWall time: 0.2 seconds\nOutput:\nfile"}}
+{"timestamp": "2026-01-02T00:00:06.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "write_stdin", "call_id": "c5", "arguments": "{}"}}
+{"timestamp": "2026-01-02T00:00:06.200Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c5", "output": "Chunk ID: 1\nWall time: 30.0 seconds\nProcess running with session ID 9\nOutput:\n"}}
+{"timestamp": "2026-01-02T00:00:07.000Z", "type": "response_item", "payload": {"type": "web_search_call", "id": "ws_1", "status": "completed", "action": {"type": "search", "query": "q"}}}
+{"timestamp": "2026-01-02T00:00:08.000Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 10}, "last_token_usage": {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 10}}}}
+{"timestamp": "2026-01-02T00:00:09.000Z", "type": "compacted", "payload": {}}
+{"timestamp": "2026-01-02T00:00:09.100Z", "type": "event_msg", "payload": {"type": "context_compacted"}}

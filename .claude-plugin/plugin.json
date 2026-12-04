@@ -1,0 +1,9 @@
+{
+  "name": "skivaro",
+  "displayName": "Skivaro",
+  "version": "0.3.0",
+  "description": "Evaluate Agent Skills, agent definitions and real session logs (Claude Code, Codex, omp) across 14 groups: structure, security, portability, tokens and cost, tool failures, trigger and skill-impact benchmarks. Ends with a objective-driven dashboard and improvement loop. Local; the CLI is bundled in the skill.",
+  "author": { "name": "[PS] ファム ダン タン(ThangPD)" },
+  "license": "MIT",
+  "keywords": ["agent-skills", "evaluation", "audit", "tokens", "traces"]
+}

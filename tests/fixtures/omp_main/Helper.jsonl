@@ -1,0 +1,2 @@
+{"type": "session", "version": 3, "id": "omp-sub-1", "timestamp": "2026-01-01T00:00:02.500Z", "cwd": "/work/demo"}
+{"type": "message", "id": "s1", "timestamp": "2026-01-01T00:00:03.000Z", "message": {"role": "assistant", "model": "m-x", "provider": "p-y", "stopReason": "stop", "usage": {"input": 7, "output": 3, "cacheRead": 0, "cacheWrite": 0, "cost": {"total": 0.002}}, "content": []}}

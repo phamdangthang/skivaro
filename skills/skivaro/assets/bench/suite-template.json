@@ -1,0 +1,21 @@
+{
+  "_doc": "Copy this file, set `skill` to your skill folder (path relative to this file, must contain SKILL.md) and edit the cases. Keys starting with '_' are ignored. `variants` defaults to baseline (no skill) + current (+ candidate if `candidate` is set). expect_trigger: true = the skill must activate, false = it must not, null = not checked. expect_skill: folder name of the skill that must be chosen (the tested skill or a competitor). competitors: other skill folders installed next to the tested skill in EVERY variant to measure wrong-skill selection. split: 'dev' (default, what you optimise on) or 'holdout' (only looked at to verify; once holdout runs exist `verified` uses them alone). objective + constraints: what 'better' means; the result gets a pass/fail/inconclusive verdict (objective.primary: success_rate, cost_per_successful_task, avg_tokens, avg_cost_usd, avg_latency_s; constraint metrics: success_rate, avg_cost_usd, avg_tokens, avg_latency_s, avg_tool_calls, regression_count, cost_per_successful_task, each with max or min). verify: an improvement is 'verified' only with no worse case, at least min_effect_pp points of uplift and a sign-test p <= alpha (defaults 10 and 0.05). The agent runs with an allowlisted environment (PATH, HOME, LANG, ANTHROPIC_*, OPENAI_*, ... ); list extra variable names in env_allow. runner_prefix: argv prepended to every agent command for OS sandboxing, e.g. [\"bwrap\", \"--ro-bind\", \"/\", \"/\", \"--bind\", \"/tmp\", \"/tmp\", \"--dev\", \"/dev\", \"--unshare-net\"]; leave empty for none (skill scripts then run with your user permissions). Assertion types: contains, not_contains, regex, json_valid, file_exists, file_contains (value 'path:text'), tool_called, tool_not_called, max_tool_calls, max_tokens, judge (rubric + threshold; needs a top-level `judge` runtime), command (needs allow_commands: true). `files` seeds the sandbox. Dry run is the default: skivaro bench SUITE.json [--split dev|holdout|all] ; add --yes to really call the agents (costs tokens, capped by `budget`).",
+  "name": "my-skill-bench",
+  "skill": "../../../my-skill",
+  "competitors": ["../../../other-skill"],
+  "runtimes": [{"runtime": "claude"}, {"runtime": "omp"}],
+  "repeat": 1,
+  "timeout_s": 300,
+  "budget": {"max_runs": 10, "max_usd_per_run": 0.5, "max_total_usd": 3},
+  "objective": {"primary": "success_rate", "direction": "max"},
+  "constraints": [{"metric": "regression_count", "max": 0}, {"metric": "avg_cost_usd", "max": 0.5}],
+  "verify": {"alpha": 0.05, "min_effect_pp": 10},
+  "env_allow": [],
+  "runner_prefix": [],
+  "cases": [
+    {"id": "positive-case", "prompt": "A request your skill is meant to handle.", "expect_trigger": true, "split": "dev",
+     "assertions": [{"type": "contains", "value": "a word the correct answer must contain"}]},
+    {"id": "negative-case", "prompt": "An unrelated request; the skill must stay out of it.", "expect_trigger": false, "split": "holdout",
+     "expect_skill": "other-skill"}
+  ]
+}

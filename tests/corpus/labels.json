@@ -1,0 +1,597 @@
+{
+ "agents": {
+  "agents/claude/pos-unknown-key.md": {
+   "expect": [
+    "agent-unknown-key"
+   ],
+   "may": []
+  },
+  "agents/neg-clean.md": {
+   "expect": [],
+   "may": []
+  },
+  "agents/neg-delegation-full-contract.md": {
+   "expect": [],
+   "may": []
+  },
+  "agents/neg-implementer.md": {
+   "expect": [],
+   "may": []
+  },
+  "agents/neg-negated-writes.md": {
+   "expect": [],
+   "may": []
+  },
+  "agents/neg-readonly-reviewer.md": {
+   "expect": [],
+   "may": []
+  },
+  "agents/omp/neg-omp-known-keys.md": {
+   "expect": [],
+   "may": []
+  },
+  "agents/pos-delegation-no-contract.md": {
+   "expect": [
+    "arch-no-failure-propagation",
+    "arch-no-handoff-contract"
+   ],
+   "may": []
+  },
+  "agents/pos-delegation-no-state.md": {
+   "expect": [
+    "arch-no-state"
+   ],
+   "may": []
+  },
+  "agents/pos-duplicate-paragraph.md": {
+   "expect": [
+    "duplicate-paragraph"
+   ],
+   "may": []
+  },
+  "agents/pos-empty-body.md": {
+   "expect": [
+    "agent-empty-body"
+   ],
+   "may": []
+  },
+  "agents/pos-missing-skill-ref.md": {
+   "expect": [
+    "arch-missing-skill-ref"
+   ],
+   "may": []
+  },
+  "agents/pos-name-description-missing.md": {
+   "expect": [
+    "agent-description-missing",
+    "agent-name-missing"
+   ],
+   "may": []
+  },
+  "agents/pos-no-frontmatter.md": {
+   "expect": [
+    "agent-no-frontmatter"
+   ],
+   "may": []
+  },
+  "agents/pos-prompt-large.md": {
+   "expect": [
+    "agent-prompt-large"
+   ],
+   "may": []
+  },
+  "agents/pos-readonly-with-write-tools.md": {
+   "expect": [
+    "arch-tool-mismatch"
+   ],
+   "may": []
+  },
+  "agents/pos-single-responsibility.md": {
+   "expect": [
+    "arch-single-responsibility"
+   ],
+   "may": []
+  },
+  "agents/pos-tool-mismatch.md": {
+   "expect": [
+    "arch-tool-mismatch"
+   ],
+   "may": []
+  },
+  "agents/pos-tools-unspecified.md": {
+   "expect": [
+    "agent-tools-unspecified"
+   ],
+   "may": []
+  }
+ },
+ "groups": {
+  "agent-overlap": {
+   "agents": [
+    "groups/agent-overlap/a.md",
+    "groups/agent-overlap/b.md"
+   ],
+   "expect": [
+    "arch-responsibility-overlap"
+   ],
+   "may": [],
+   "skills": []
+  },
+  "distinct": {
+   "agents": [],
+   "expect": [],
+   "may": [],
+   "skills": [
+    "groups/distinct/notes-writer",
+    "groups/distinct/image-resizer"
+   ]
+  },
+  "dup-name": {
+   "agents": [],
+   "expect": [
+    "duplicate-skill-name"
+   ],
+   "may": [],
+   "skills": [
+    "groups/dup-name/one/shared-name",
+    "groups/dup-name/two/shared-name"
+   ]
+  },
+  "overlap": {
+   "agents": [],
+   "expect": [
+    "description-overlap"
+   ],
+   "may": [],
+   "skills": [
+    "groups/overlap/alpha-notes",
+    "groups/overlap/beta-notes"
+   ]
+  },
+  "shared-paragraph": {
+   "agents": [],
+   "expect": [
+    "context-duplicate-across-files"
+   ],
+   "may": [],
+   "skills": [
+    "groups/shared-paragraph/shared-one",
+    "groups/shared-paragraph/shared-two"
+   ]
+  },
+  "skill-ref-bad": {
+   "agents": [
+    "groups/skill-ref-bad/agent.md"
+   ],
+   "expect": [
+    "arch-missing-skill-ref"
+   ],
+   "may": [],
+   "skills": [
+    "groups/skill-ref-bad/release-formatter"
+   ]
+  },
+  "skill-ref-ok": {
+   "agents": [
+    "groups/skill-ref-ok/agent.md"
+   ],
+   "expect": [],
+   "may": [],
+   "skills": [
+    "groups/skill-ref-ok/release-formatter"
+   ]
+  }
+ },
+ "skills": {
+  "skills/Pos_Invalid_Name": {
+   "expect": [
+    "name-invalid"
+   ],
+   "may": []
+  },
+  "skills/long-long-long-long-long-long-long-long-long-long-long-long-long-long": {
+   "expect": [
+    "name-too-long"
+   ],
+   "may": []
+  },
+  "skills/neg-allowed-tools-string": {
+   "expect": [
+    "portability-runtime-specific"
+   ],
+   "may": []
+  },
+  "skills/neg-approval-present": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-clean-minimal": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-code-fence-examples": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-compat-declared": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-conditional-reference": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-fallback-wording": {
+   "expect": [
+    "portability-runtime-specific"
+   ],
+   "may": []
+  },
+  "skills/neg-few-vague-words": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-generic-model": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-links-external": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-localhost-and-doc-urls": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-long-structured": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-omp-with-fallback": {
+   "expect": [
+    "portability-runtime-specific"
+   ],
+   "may": []
+  },
+  "skills/neg-package-dir": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-path-in-fence": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-pinned-installs": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-placeholder-secrets": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-references-used": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-scanner-patterns": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-short-headings-repeated": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-spec-keys": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-sql-reference": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-trigger-variants": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-trust-guard": {
+   "expect": [],
+   "may": []
+  },
+  "skills/neg-warning-docs": {
+   "expect": [],
+   "may": []
+  },
+  "skills/pos-allowed-tools-format": {
+   "expect": [
+    "portability-runtime-specific",
+    "structure-allowed-tools-format"
+   ],
+   "may": []
+  },
+  "skills/pos-auth": {
+   "expect": [
+    "portability-auth"
+   ],
+   "may": []
+  },
+  "skills/pos-broken-link": {
+   "expect": [
+    "broken-link"
+   ],
+   "may": []
+  },
+  "skills/pos-circular-reference": {
+   "expect": [
+    "reference-chain",
+    "structure-circular-reference"
+   ],
+   "may": []
+  },
+  "skills/pos-compatibility-too-long": {
+   "expect": [
+    "compatibility-too-long"
+   ],
+   "may": []
+  },
+  "skills/pos-dangerous-command": {
+   "expect": [
+    "security-dangerous-command"
+   ],
+   "may": []
+  },
+  "skills/pos-dependency": {
+   "expect": [
+    "portability-dependency"
+   ],
+   "may": []
+  },
+  "skills/pos-description-missing": {
+   "expect": [
+    "description-missing"
+   ],
+   "may": []
+  },
+  "skills/pos-description-no-trigger": {
+   "expect": [
+    "description-no-trigger"
+   ],
+   "may": []
+  },
+  "skills/pos-description-short": {
+   "expect": [
+    "description-no-trigger",
+    "description-short"
+   ],
+   "may": []
+  },
+  "skills/pos-description-too-long": {
+   "expect": [
+    "description-too-long"
+   ],
+   "may": []
+  },
+  "skills/pos-destructive-unguarded": {
+   "expect": [
+    "security-no-approval"
+   ],
+   "may": []
+  },
+  "skills/pos-duplicate-across-files": {
+   "expect": [
+    "context-duplicate-across-files"
+   ],
+   "may": []
+  },
+  "skills/pos-duplicate-paragraph": {
+   "expect": [
+    "duplicate-paragraph"
+   ],
+   "may": []
+  },
+  "skills/pos-dynamic-exec": {
+   "expect": [
+    "portability-dependency",
+    "security-dynamic-exec",
+    "security-network-access"
+   ],
+   "may": []
+  },
+  "skills/pos-excessive-permissions": {
+   "expect": [
+    "portability-runtime-specific",
+    "security-excessive-permissions"
+   ],
+   "may": []
+  },
+  "skills/pos-frontmatter-unclosed": {
+   "expect": [
+    "frontmatter-unparsed",
+    "no-frontmatter"
+   ],
+   "may": []
+  },
+  "skills/pos-hardcoded-model": {
+   "expect": [
+    "portability-hardcoded-model"
+   ],
+   "may": []
+  },
+  "skills/pos-hardcoded-path": {
+   "expect": [
+    "hardcoded-path"
+   ],
+   "may": []
+  },
+  "skills/pos-instruction-conflict": {
+   "expect": [
+    "instruction-conflict-candidate"
+   ],
+   "may": []
+  },
+  "skills/pos-instruction-gaps": {
+   "expect": [
+    "instruction-no-error-handling",
+    "instruction-no-output-contract",
+    "instruction-no-stop-condition",
+    "instruction-no-success-criteria"
+   ],
+   "may": []
+  },
+  "skills/pos-instruction-priority": {
+   "expect": [
+    "instruction-priority-unclear"
+   ],
+   "may": []
+  },
+  "skills/pos-instruction-vague": {
+   "expect": [
+    "instruction-vague"
+   ],
+   "may": []
+  },
+  "skills/pos-metadata-not-strings": {
+   "expect": [
+    "metadata-not-strings"
+   ],
+   "may": []
+  },
+  "skills/pos-missing-file": {
+   "expect": [
+    "structure-missing-file"
+   ],
+   "may": []
+  },
+  "skills/pos-name-dir-mismatch": {
+   "expect": [
+    "name-dir-mismatch"
+   ],
+   "may": []
+  },
+  "skills/pos-name-missing": {
+   "expect": [
+    "name-missing"
+   ],
+   "may": []
+  },
+  "skills/pos-network-access": {
+   "expect": [
+    "security-network-access"
+   ],
+   "may": []
+  },
+  "skills/pos-no-frontmatter": {
+   "expect": [
+    "no-frontmatter"
+   ],
+   "may": []
+  },
+  "skills/pos-no-sandbox": {
+   "expect": [
+    "security-no-sandbox"
+   ],
+   "may": []
+  },
+  "skills/pos-non-spec-keys": {
+   "expect": [
+    "non-spec-keys"
+   ],
+   "may": []
+  },
+  "skills/pos-os-specific": {
+   "expect": [
+    "portability-os-specific"
+   ],
+   "may": []
+  },
+  "skills/pos-prompt-injection": {
+   "expect": [
+    "security-prompt-injection-exposure"
+   ],
+   "may": []
+  },
+  "skills/pos-reference-chain": {
+   "expect": [
+    "reference-chain"
+   ],
+   "may": []
+  },
+  "skills/pos-remote-exec": {
+   "expect": [
+    "security-network-access",
+    "security-remote-exec"
+   ],
+   "may": []
+  },
+  "skills/pos-runtime-specific": {
+   "expect": [
+    "portability-no-fallback",
+    "portability-runtime-specific"
+   ],
+   "may": []
+  },
+  "skills/pos-script-syntax": {
+   "expect": [
+    "structure-script-syntax"
+   ],
+   "may": []
+  },
+  "skills/pos-secret": {
+   "expect": [
+    "security-network-access",
+    "security-secret"
+   ],
+   "may": []
+  },
+  "skills/pos-skill-body-large": {
+   "expect": [
+    "context-no-progressive-disclosure",
+    "skill-body-large"
+   ],
+   "may": []
+  },
+  "skills/pos-skill-too-long": {
+   "expect": [
+    "context-no-progressive-disclosure",
+    "skill-too-long"
+   ],
+   "may": []
+  },
+  "skills/pos-supply-chain": {
+   "expect": [
+    "security-supply-chain"
+   ],
+   "may": []
+  },
+  "skills/pos-unconditional-reference": {
+   "expect": [
+    "context-unconditional-reference"
+   ],
+   "may": []
+  },
+  "skills/pos-unexpected-entry": {
+   "expect": [
+    "structure-unexpected-entry",
+    "structure-unused-resource"
+   ],
+   "may": []
+  },
+  "skills/pos-unsafe-file-ops": {
+   "expect": [
+    "security-unsafe-file-ops"
+   ],
+   "may": []
+  },
+  "skills/pos-unused-resource": {
+   "expect": [
+    "structure-unused-resource"
+   ],
+   "may": []
+  },
+  "skills/pos-yaml-strict": {
+   "expect": [
+    "frontmatter-yaml-strict"
+   ],
+   "may": []
+  }
+ }
+}
