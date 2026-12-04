@@ -39,6 +39,12 @@ skivaro report ./skills/my-skill --bench result.json
 
 Run `skivaro --help` for all commands. Without package installation, use `python3 skills/skivaro/scripts/skivaro.py` instead of `skivaro`.
 
+Audit and report discover agent definitions in `.omp/agents`, `.claude/agents`,
+`.codex/agents` and `.agents/agents` directories throughout the current workspace
+or an explicitly supplied workspace. Default audits scan runtime home roots first,
+then `OMP_FORK_ROOT` runtime definitions when configured, then the workspace.
+Recursive workspace discovery skips `.git`, `node_modules` and directory symlinks.
+
 ## Safety and limitations
 
 - Built-in trace adapters support Claude Code, omp and Codex. Missing data is shown as `N/A`; costs and inferred skill usage are labeled.

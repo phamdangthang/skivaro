@@ -114,6 +114,19 @@ def est_tokens(text: str) -> int:
 
 
 # ---------------------------------------------------------------- discovery
+def _walk_skill_roots(root: Path):
+    """Follow skill links once per real directory, pruning excluded directories."""
+    seen = set()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+        real = Path(dirpath).resolve()
+        if real in seen:
+            dirnames[:] = []
+            continue
+        seen.add(real)
+        dirnames[:] = [x for x in dirnames if not x.startswith(".git") and x != "node_modules"]
+        yield dirpath, dirnames, filenames
+
+
 def find_skills(root: Path) -> list[Path]:
     """Skill directories (containing SKILL.md) under root, de-duplicated by real path."""
     root = root.expanduser()
@@ -122,8 +135,7 @@ def find_skills(root: Path) -> list[Path]:
     if not root.is_dir():
         return []
     cands = []
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
-        dirnames[:] = [x for x in dirnames if not x.startswith(".git") and x != "node_modules"]
+    for dirpath, dirnames, filenames in _walk_skill_roots(root):
         if "SKILL.md" in filenames:
             cands.append(Path(dirpath))
             dirnames[:] = []  # a skill's own subfolders are not skills
@@ -136,6 +148,20 @@ def find_skills(root: Path) -> list[Path]:
     return sorted(out)
 
 
+def find_workspace_skills(root: Path) -> list[Path]:
+    """Find workspace skills without traversing directory symlinks."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        directory = Path(dirpath)
+        dirnames[:] = [name for name in dirnames
+                       if not name.startswith(".git") and name != "node_modules"
+                       and not (directory / name).is_symlink()]
+        if "SKILL.md" in filenames:
+            found.append(directory)
+            dirnames[:] = []
+    return sorted(found)
+
+
 def broken_symlinks(roots: list[Path]) -> list[Path]:
     """Symlinks under the roots whose target does not exist (they silently drop skills)."""
     out: list[Path] = []
@@ -143,8 +169,7 @@ def broken_symlinks(roots: list[Path]) -> list[Path]:
         root = root.expanduser()
         if not root.is_dir():
             continue
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
-            dirnames[:] = [x for x in dirnames if not x.startswith(".git") and x != "node_modules"]
+        for dirpath, dirnames, filenames in _walk_skill_roots(root):
             for n in dirnames + filenames:
                 p = Path(dirpath) / n
                 if p.is_symlink() and not p.exists():
@@ -156,7 +181,41 @@ def find_agent_files(root: Path) -> list[Path]:
     root = root.expanduser()
     if root.is_file():
         return [root]
-    return sorted(p for p in root.rglob("*.md") if p.is_file()) if root.is_dir() else []
+    if not root.is_dir():
+        return []
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        directory = Path(dirpath)
+        dirnames[:] = [name for name in dirnames
+                       if not name.startswith(".git") and name != "node_modules"
+                       and not (directory / name).is_symlink()]
+        found.extend(directory / name for name in filenames
+                     if name.endswith(".md") and not (directory / name).is_symlink())
+    return sorted(found)
+
+def find_workspace_agents(root: Path) -> list[Path]:
+    """Find runtime agents and frontmatter-identified agents in plain agents directories."""
+    if not root.is_dir():
+        return []
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        directory = Path(dirpath)
+        dirnames[:] = [name for name in dirnames
+                       if not name.startswith(".git") and name != "node_modules"
+                       and not (directory / name).is_symlink()]
+        if directory.name == "agents" and directory.parent.name in {".omp", ".claude", ".codex", ".agent", ".agents"}:
+            found.extend(p for p in find_agent_files(directory) if p.name != "SKILL.md")
+            dirnames[:] = []
+        elif "agents" in (root.name, *directory.relative_to(root).parts):
+            for name in filenames:
+                path = directory / name
+                if not name.endswith(".md") or name == "SKILL.md" or path.is_symlink():
+                    continue
+                fm, _, _ = parse_frontmatter(security.read_text(path))
+                if fm and all(isinstance(fm.get(key), str) and fm[key].strip()
+                              for key in ("name", "description")):
+                    found.append(path)
+    return sorted(found)
 
 
 # ---------------------------------------------------------------- skill audit

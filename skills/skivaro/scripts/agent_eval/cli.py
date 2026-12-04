@@ -85,6 +85,37 @@ def run_audit(args) -> dict | int:
     cwd = Path.cwd()
     skill_dirs: list[Path] = []
     agent_files: list[Path] = []
+    if args.skills or args.agents or not args.paths:
+        adapters = list(builtin_adapters().values())
+        want_skills = args.skills or not (args.skills or args.agents)
+        want_agents = args.agents or not (args.skills or args.agents)
+        # Adapter roots list the global location first; scan every global root before project roots.
+        if want_skills:
+            for ad in adapters:
+                skill_dirs += static_audit.find_skills(ad.skill_roots(cwd)[0])
+            for name in (".agent", ".agents"):
+                skill_dirs += static_audit.find_skills(Path.home() / name / "skills")
+        if want_agents:
+            for ad in adapters:
+                agent_files += static_audit.find_agent_files(ad.agent_roots(cwd)[0])
+        fork = os.environ.get("OMP_FORK_ROOT", "").strip()
+        if fork:
+            fork_root = Path(fork).expanduser()
+            if want_skills:
+                for runtime in (".claude", ".omp"):
+                    skill_dirs += static_audit.find_skills(fork_root / runtime / "skills")
+            if want_agents:
+                agent_files += static_audit.find_agent_files(fork_root / ".omp" / "agents")
+        if want_skills:
+            for ad in adapters:
+                for r in ad.skill_roots(cwd)[1:]:
+                    skill_dirs += static_audit.find_skills(r)
+            skill_dirs += static_audit.find_workspace_skills(cwd)
+        if want_agents:
+            for ad in adapters:
+                for r in ad.agent_roots(cwd)[1:]:
+                    agent_files += static_audit.find_agent_files(r)
+            agent_files += static_audit.find_workspace_agents(cwd)
     for p in args.paths:
         pp = Path(p).expanduser()
         if not pp.exists():
@@ -95,16 +126,10 @@ def run_audit(args) -> dict | int:
         else:
             sd = static_audit.find_skills(pp)
             skill_dirs += sd
-            if not sd:
+            workspace_agents = static_audit.find_workspace_agents(pp)
+            agent_files += workspace_agents
+            if not sd and not workspace_agents:
                 agent_files += static_audit.find_agent_files(pp)
-    if args.skills or args.agents or not args.paths:
-        for ad in builtin_adapters().values():
-            if args.skills or not (args.skills or args.agents):
-                for r in ad.skill_roots(cwd):
-                    skill_dirs += static_audit.find_skills(r)
-            if args.agents or not (args.skills or args.agents):
-                for r in ad.agent_roots(cwd):
-                    agent_files += static_audit.find_agent_files(r)
     seen, uniq = set(), []
     for d in skill_dirs:
         if d.resolve() not in seen:
@@ -121,6 +146,8 @@ def run_audit(args) -> dict | int:
     roots = [Path(p).expanduser() for p in args.paths if Path(p).expanduser().is_dir()]
     if args.skills or args.agents or not args.paths:
         roots += [r for ad in builtin_adapters().values() for r in ad.skill_roots(cwd) if r.is_dir()]
+        roots += [Path.home() / name / "skills" for name in (".agent", ".agents")
+                  if (Path.home() / name / "skills").is_dir()]
     return static_audit.audit_paths(uniq, uniq_a, roots, deep=getattr(args, "deep", False))
 
 
