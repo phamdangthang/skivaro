@@ -58,7 +58,7 @@ def _key(f: dict) -> tuple:
 
 
 def baseline_keys(bundle: dict) -> set:
-    from .dashboard import normalize
+    from agent_eval.report.dashboard import normalize
 
     b = normalize(bundle)
     return {_key(f) for part in ("audit", "trace", "bench") for f in ((b.get(part) or {}).get("findings") or [])}

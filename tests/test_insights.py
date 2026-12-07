@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from agent_eval import insights
+from agent_eval.report import insights
 
 DAY = 86400
 

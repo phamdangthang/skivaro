@@ -1,8 +1,14 @@
 import json
 
-from agent_eval.pricing import AS_OF, estimate, load, normalize
-from agent_eval.schema import ModelCall, Session, SkillRead, ToolCall
-from agent_eval.trace_analysis import analyze
+from agent_eval.trace.pricing import AS_OF
+from agent_eval.trace.pricing import estimate
+from agent_eval.trace.pricing import load
+from agent_eval.trace.pricing import normalize
+from agent_eval.schema import ModelCall
+from agent_eval.schema import Session
+from agent_eval.schema import SkillRead
+from agent_eval.schema import ToolCall
+from agent_eval.trace.trace_analysis import analyze
 
 
 def tc(name, i, target=None, command=None, err=None, h=None, dur=None):
@@ -232,3 +238,75 @@ def test_skill_usage_cost_prefers_log_then_none_without_pricing():
     s.skill_reads = [SkillRead("s", "/x/s.jsonl:1", "alpha")]
     assert run(s, pricing={})[0]["skill_usage"][0]["cost_after_activation_usd"] == 0.5
     assert run(sess(), pricing={})[0]["scope"]["window"] == {"start": None, "end": None}
+
+
+def test_percentiles_steps_and_throughput_from_logged_durations():
+    s = sess([tc("read", i, "a", dur=d) for i, d in enumerate([10, 20, 30, 40, 1000], 1)] + [tc("bash", 9, command="x")],
+             [mc(i, duration_ms=100.0 * (i + 1)) for i in range(4)], start=0.0, end=1800.0)
+    s2 = sess(calls=[mc(9)], id="s2", start=0.0, end=1800.0)
+    _, m = run(s, s2)
+    assert m["p50_tool_duration_ms", None]["value"] == 30 and m["p95_tool_duration_ms", None]["value"] == 1000
+    assert m["p50_tool_duration_ms", None]["coverage"] == "5/6"
+    assert m["p50_model_latency_ms", None]["value"] == 200 and m["p95_model_latency_ms", None]["value"] == 400
+    assert m["p95_model_latency_ms", None]["coverage"] == "4/5"
+    assert m["p95_session_duration_s", None]["value"] == 1800
+    assert m["execution_steps", None]["value"] == 5 + 6 and m["execution_steps", None]["status"] == "calculated"
+    assert m["session_throughput_per_hour", None]["value"] == 2.0  # 2 sessions / 1 active hour
+
+
+def test_performance_metrics_unavailable_not_zero_and_memory_not_tested():
+    _, m = run(sess([tc("read", 1, "a")], [mc()]))
+    for k in ("p50_model_latency_ms", "p95_tool_duration_ms", "p50_session_duration_s", "session_throughput_per_hour"):
+        assert m[k, None]["value"] is None and m[k, None]["status"] == "unavailable", k
+    assert m["peak_memory_mb", None]["value"] is None and m["peak_memory_mb", None]["status"] == "not_tested"
+    r, m = run(sess())
+    assert m["execution_steps", None]["value"] is None and m["execution_steps", None]["status"] == "unavailable"
+
+
+def test_subagent_only_sessions_have_no_throughput():
+    _, m = run(sess(is_subagent=True, start=0.0, end=60.0))
+    assert m["session_throughput_per_hour", None]["status"] == "unavailable"
+
+
+def test_repeated_read_rate_invalidated_by_edits_and_distinct_ranges():
+    tools = [tc("read", 1, "a", h="r"), tc("read", 2, "a", h="r"),  # repeat
+             tc("read", 3, "a", h="r-range2"),  # other range: not a repeat
+             tc("edit", 4, "a"), tc("read", 5, "a", h="r"),  # after edit of a: fresh
+             tc("read", 6, "b", h="b"), tc("edit", 7, "a"), tc("read", 8, "b", h="b"),  # edit of a does not reset b
+             tc("read", 9, "c", h="c", err=True), tc("read", 10, "c", h="c", err=True)]  # failed reads ignored
+    _, m = run(sess(tools))
+    rr = m["repeated_read_rate", None]
+    assert rr["status"] == "calculated" and rr["sample_size"] == 6 and rr["value"] == round(100 * 2 / 6, 1)
+    # targetless edit invalidates every file
+    _, m = run(sess([tc("read", 1, "a", h="r"), tc("edit", 2), tc("read", 3, "a", h="r")]))
+    assert m["repeated_read_rate", None]["value"] == 0.0
+
+
+def test_repeated_read_rate_states_without_reads_or_paths():
+    _, m = run(sess([tc("bash", 1, command="ls")]))
+    assert m["repeated_read_rate", None]["status"] == "not_applicable" and m["repeated_read_rate", None]["value"] is None
+    _, m = run(sess([tc("read", 1)]))
+    assert m["repeated_read_rate", None]["status"] == "unavailable" and m["repeated_read_rate", None]["value"] is None
+
+
+def test_per_agent_totals_and_unattributed_subagents():
+    a1 = sess([tc("read", 1, "a")], [mc(0, input=100, output=10, cost_usd=0.5)], id="a1", is_subagent=True,
+              agent_name="explorer", start=0.0, end=30.0)
+    a2 = sess([], [mc(1, input=50, output=5, cache_read=45, cost_usd=0.25)], id="a2", is_subagent=True,
+              agent_name="explorer", start=0.0)
+    a3 = sess([], [mc(2)], id="a3", is_subagent=True)  # no agent name
+    _, m = run(sess(calls=[mc(3)]), a1, a2, a3)
+    assert m["agent_total_tokens", "explorer"]["value"] == 210 and m["agent_sessions", "explorer"]["value"] == 2
+    assert m["agent_model_requests", "explorer"]["value"] == 2 and m["agent_tool_calls", "explorer"]["value"] == 1
+    assert (m["agent_cost_usd", "explorer"]["value"], m["agent_cost_usd", "explorer"]["status"]) == (0.75, "measured")
+    assert m["agent_time_s", "explorer"]["value"] == 30.0 and m["agent_time_s", "explorer"]["coverage"] == "1/2"
+    assert m["subagent_sessions_unattributed", None]["value"] == 1
+    assert not any(k[1] is None and k[0].startswith("agent_") and k[0] != "agent_selection_accuracy" for k in m)
+
+
+def test_no_agent_totals_without_subagents_and_semantic_metrics_not_tested():
+    _, m = run(sess(calls=[mc()]))
+    assert not any(k[0].startswith("agent_") and k[1] for k in m) and ("subagent_sessions_unattributed", None) not in m
+    for k in ("unnecessary_delegation", "agent_selection_accuracy", "delegation_accuracy", "handoff_quality",
+              "information_loss", "responsibility_overlap", "tool_selection_accuracy"):
+        assert m[k, None]["value"] is None and m[k, None]["status"] == "not_tested", k

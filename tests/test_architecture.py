@@ -1,7 +1,8 @@
 from pathlib import Path
 
-from agent_eval.architecture import analyze_agents
-from agent_eval.static_audit import audit_paths, parse_frontmatter
+from agent_eval.audit.architecture import analyze_agents
+from agent_eval.audit.static_audit import audit_paths
+from agent_eval.audit.static_audit import parse_frontmatter
 
 
 def agent(tmp_path, name, fm_extra="", body="Do the work.", desc="Handles things.", root="agents"):

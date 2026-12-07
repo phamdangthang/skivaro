@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from agent_eval import cli, static_audit
+from agent_eval import cli
+from agent_eval.audit import static_audit
 
 
 def _agent(path):
@@ -130,3 +131,19 @@ def test_default_discovery_orders_home_fork_then_nested_workspace(tmp_path, monk
     assert [Path(item["path"]).resolve() for item in result["skills"]] == [
         skill.resolve() for skill in skill_dirs
     ]
+
+
+def test_trash_directories_are_not_live(tmp_path):
+    live = tmp_path / "skills" / "live"
+    live.mkdir(parents=True)
+    (live / "SKILL.md").write_text("---\nname: live\ndescription: d\n---\n", encoding="utf-8")
+    dead = tmp_path / "skills" / ".trash" / "abc123" / "artifact-emulator"
+    dead.mkdir(parents=True)
+    (dead / "SKILL.md").write_text("---\nname: dead\ndescription: d\n---\n", encoding="utf-8")
+    _agent(tmp_path / "skills" / ".trash" / "abc123" / "agents" / "ghost.md")
+    live_agent = _agent(tmp_path / "agents" / "worker.md")
+    _agent(tmp_path / "agents" / ".trash" / "old.md")
+    assert static_audit.find_skills(tmp_path) == [live]
+    assert static_audit.find_workspace_skills(tmp_path) == [live]
+    assert static_audit.find_agent_files(tmp_path / "agents") == [live_agent]
+    assert static_audit.find_workspace_agents(tmp_path) == [live_agent]

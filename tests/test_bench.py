@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_eval import bench
+from agent_eval.benchmark import bench
 
 FAKE = str(Path(__file__).parents[1] / "examples" / "bench" / "fake_agent.py")
 
@@ -77,8 +77,8 @@ def test_end_to_end_fake_runtime(suite):
     assert res["kind"] == "bench" and len(res["runs"]) == 10
     t = res["tables"]
     imp = {r["metric"]: r for r in t["impact"]}
-    assert (imp["success_rate"]["baseline"], imp["success_rate"]["current"]) == (60.0, 80.0)
-    assert imp["quality_uplift_pp"]["current"] == 20.0
+    assert (imp["success_rate"]["baseline"], imp["success_rate"]["current"]) == (50.0, 75.0)
+    assert imp["quality_uplift_pp"]["current"] == 25.0
     cases = {r["case"]: r for r in t["cases"]}
     assert cases["up"]["change"] == "improved"
     assert cases["reg"]["change"] == "regressed"
@@ -94,6 +94,15 @@ def test_end_to_end_fake_runtime(suite):
     mt = {(m["metric"], m["target"]): m for m in res["metrics"]}
     assert mt[("regression_count", "current")]["value"] == 1
     assert "small sample" in mt[("net_value", "current")]["value"]
+
+
+def test_capture_keeps_answer_text_in_memory_only_and_stop_skips_jobs(suite):
+    cap = {}
+    res = bench.run_suite(suite, variants=["current"], max_parallel=1, capture=cap)
+    assert cap and all(k[1] == "current" for k in cap) and any("SKILLED" in t for t in cap.values())
+    assert "SKILLED" not in json.dumps(res)  # results never carry answer text
+    stopped = bench.run_suite(suite, variants=["current"], max_parallel=1, stop=lambda: True)
+    assert {r["status"] for r in stopped["runs"]} == {"skipped_budget"}
 
 
 def test_budget_max_runs_and_cost_cap(suite):
@@ -190,7 +199,7 @@ def test_summarize_edge_and_flaky_and_cross_model():
 def test_promptfoo_export(suite):
     y = bench.export_promptfoo(suite)
     assert "providers:" in y and "exec:env SKIVARO_SKILL_DIR=" in y and "tests:" in y
-    assert "type: contains" in y and "not exportable: assertion type 'tool_called'" in y and '"{{prompt}}"' in y
+    assert "type: contains" in y and "unsupported assertions: file_exists, tool_called, max_tokens" in y and '"{{prompt}}"' in y
     suite["runtimes"] = [{"runtime": "claude", "models": ["opus"]}, {"runtime": "omp", "models": [None]}]
     y = bench.export_promptfoo(suite)
     assert "exec:claude -p --output-format text" in y and "--model opus" in y and "exec:omp -p --no-session --mode text" in y
@@ -359,7 +368,7 @@ def test_runner_prefix_validation_dry_run_and_execution(suite):
     suite["runner_prefix"] = [sys.executable, "-c", f"import subprocess,sys,pathlib; pathlib.Path({str(marker)!r}).write_text('x'); sys.exit(subprocess.call(sys.argv[1:]))"]
     assert "OS sandbox: runner_prefix set" in bench.dry_run_text(suite, jobs) and "no OS sandbox" not in bench.dry_run_text(suite, jobs)
     res = bench.run_suite(suite, variants=["baseline"])
-    assert marker.is_file() and res["tables"]["stats"]["baseline"]["n"] == 5
+    assert marker.is_file() and res["tables"]["stats"]["baseline"]["n"] == 4
 
 
 def test_keep_outputs_are_masked(suite, tmp_path):
@@ -377,7 +386,7 @@ def test_fingerprint_versions_model_and_suite_hash(suite, monkeypatch):
     assert bench.run_suite(suite, variants=["baseline"])["fingerprint"]["suite_sha256"] == fp["suite_sha256"]
     suite["runtimes"] = [{"runtime": "claude", "models": [None]}]
     monkeypatch.setattr(bench, "_cli_version", lambda cli, env: "1.2.3" if cli == "claude" else None)
-    monkeypatch.setattr(bench, "execute", lambda s, c, j, k=None: bench._blank(j))
+    monkeypatch.setattr(bench, "execute", lambda s, c, j, k=None, sample_memory=False: bench._blank(j))
     res = bench.run_suite(suite, variants=["baseline"], max_parallel=1)
     assert res["fingerprint"]["runtimes"] == {"claude": "1.2.3"} and {r["runtime_version"] for r in res["runs"]} == {"1.2.3"}
 
@@ -541,14 +550,14 @@ def test_competitor_installed_everywhere_and_not_a_global_conflict(suite, tmp_pa
 
 def _fake_judge(monkeypatch, verdicts):
     import types
-    mod = types.ModuleType("agent_eval.bench_judge")
+    mod = types.ModuleType("agent_eval.benchmark.bench_judge")
     mod.calls = []
     mod.validate = lambda raw: mod.calls.append(("validate", sorted(raw))) or (_ for _ in ()).throw(bench.SuiteError("bad judge")) if raw.get("judge") == "bad" else mod.calls.append(("validate", None))
     mod.check = lambda a, text, suite: {"type": "judge", "passed": verdicts[a["rubric"]], "score": 0.5, "error": None if verdicts[a["rubric"]] is not None else "judge down"}
-    monkeypatch.setitem(sys.modules, "agent_eval.bench_judge", mod)
+    monkeypatch.setitem(sys.modules, "agent_eval.benchmark.bench_judge", mod)
     monkeypatch.setattr(bench, "bench_judge", mod, raising=False)
-    import agent_eval
-    monkeypatch.setattr(agent_eval, "bench_judge", mod, raising=False)
+    import agent_eval.benchmark
+    monkeypatch.setattr(agent_eval.benchmark, "bench_judge", mod, raising=False)
     return mod
 
 
@@ -569,3 +578,136 @@ def test_judge_hook_validation_and_undetermined(suite, monkeypatch):
     assert [by[c]["passed"] for c in ("good", "bad", "down")] == [True, False, None]
     assert [by[c]["failure_class"] for c in ("good", "bad", "down")] == [None, "judge_fail", "undetermined"]
     assert by["down"]["assertions"][0]["error"] == "judge down" and res["tables"]["stats"]["current"]["n"] == 2
+
+
+def _trig_run(case, act, rep=0, passed=True, variant="current"):
+    return {"case": case, "variant": variant, "runtime": "a", "model": None, "rep": rep, "status": "ok", "passed": passed, "activated": act,
+            "input_tokens": 1, "output_tokens": 1, "cost_usd": 0.0, "duration_s": 1.0, "tool_calls": 0, "error": None, "assertions": []}
+
+
+def test_trigger_confusion_denominators_and_undefined_as_null():
+    suite = {"name": "s", "variants": ["current"], "cases": [{"id": c, "expect_trigger": e} for c, e in
+             (("p1", True), ("p2", True), ("p3", True), ("n1", False), ("n2", False), ("u", None))]}
+    # the PLAN example: TP=2 FN=1 FP=1 TN=1
+    runs = [_trig_run("p1", True), _trig_run("p2", True), _trig_run("p3", False), _trig_run("n1", True), _trig_run("n2", False),
+            _trig_run("u", True), _trig_run("p1", None, rep=1)]
+    res = bench.summarize(runs, suite)
+    t = res["tables"]["trigger"]
+    assert (t["true_positives"], t["false_negatives"], t["false_positives"], t["true_negatives"], t["n"], t["excluded_runs"]) == (2, 1, 1, 1, 5, 2)
+    assert t["accuracy"] == 0.6 and t["precision"] == t["recall"] == t["f1"] == 0.667
+    assert t["false_positive_rate"] == 0.5 and t["false_negative_rate"] == 0.333 and t["status"] == "calculated"
+    only_pos = bench.summarize([_trig_run("p1", True)], suite)["tables"]["trigger"]
+    assert only_pos["false_positive_rate"] is None and only_pos["false_negative_rate"] == 0.0 and only_pos["f1"] == 1.0
+    none = bench.summarize([_trig_run("u", True)], suite)
+    m = mt(none)
+    assert none["tables"]["trigger"]["f1"] is None and m[("trigger_f1", "current")]["status"] == "not_tested"
+    assert m[("trigger_f1", "current")]["value"] is None
+
+
+def test_observed_pass_at_k_pass_hat_k_and_variance_come_from_repeats():
+    from agent_eval import stats as st
+    assert st.pass_at_k(5, 3, 2) == 1 - 1 / 10 and st.pass_hat_k(5, 3, 2) == 3 / 10
+    assert st.pass_at_k(2, 1, 3) is None and st.pass_hat_k(0, 0, 1) is None
+    suite = S("a", "b", variants=["current"])
+    runs = [_trig_run("a", None, rep=i, passed=i < 3) for i in range(5)] + [_trig_run("b", None, rep=i) for i in range(2)]
+    rel = bench.summarize(runs, suite)["tables"]["reliability"]["current"]
+    o = rel["observed"]
+    assert o["k"]["1"]["cells"] == 2 and o["k"]["2"]["cells"] == 2 and o["k"]["3"]["cells"] == 1 and o["k"]["5"]["cells"] == 1
+    assert o["k"]["2"]["pass_at_k"] == round((0.9 + 1.0) / 2, 4) and o["k"]["2"]["pass_hat_k"] == round((0.3 + 1.0) / 2, 4)
+    assert o["k"]["5"]["pass_at_k"] == 1.0 and o["k"]["5"]["pass_hat_k"] == 0.0
+    assert o["pass_variance"] == round((0.3 + 0.0) / 2, 4) and o["consistent_cells"] == 0.5
+    sim = rel["simulated"]
+    assert sim["p"] == round(5 / 7, 4) and sim["k"]["5"]["pass_hat_k"] == round((5 / 7) ** 5, 4)
+    m = mt(bench.summarize(runs, suite))
+    assert m[("pass_at_5", "current")]["sample_size"] == 1 and m[("pass_hat_2", "current")]["status"] == "calculated"
+    single = mt(bench.summarize([_trig_run("a", None)], S("a", variants=["current"])))
+    assert single[("pass_at_3", "current")]["status"] == "not_tested" and single[("pass_at_3", "current")]["value"] is None
+    assert single[("pass_variance", "current")]["status"] == "not_tested"
+
+
+def test_ungraded_runs_are_excluded_from_success_and_reliability(suite):
+    suite["cases"] = [next(c for c in suite["cases"] if c["id"] == "miss")]
+    suite["repeat"] = 3
+    res = bench.run_suite(suite)
+    assert all(r["passed"] is None for r in res["runs"])
+    assert all(x["n"] == 0 and x["rate"] is None for x in res["tables"]["stats"].values())
+    assert res["tables"]["paired"]["current_vs_baseline"]["cells"] == 0
+    assert mt(res)[("task_success_rate", "current")]["status"] == "not_tested"
+    assert mt(res)[("pass_at_1", "current")]["value"] is None
+
+
+def test_assertion_command_uses_prefix_and_refuses_missing_runner(tmp_path):
+    marker = tmp_path / "prefix"
+    prefix = [sys.executable, "-c", f"import pathlib,subprocess,sys; pathlib.Path({str(marker)!r}).write_text('yes'); sys.exit(subprocess.call(sys.argv[1:]))"]
+    parsed = bench.parse_output("command", "done")
+    case = {"assertions": [{"type": "command", "value": "test -f prefix"}]}
+    assert bench.check_assertions(case, parsed, tmp_path, True, {"runner_prefix": prefix})[0]["passed"] is True
+    marker.unlink()
+    result = bench.check_assertions(case, parsed, tmp_path, True, {"runner_prefix": ["/missing/runner"]})[0]
+    assert result["passed"] is None and not marker.exists() and "cannot start" in result["error"]
+
+
+def test_tool_trajectory_assertions_use_observed_arguments_and_order(tmp_path):
+    parsed = bench.parse_output("command", lines(
+        {"type": "tool", "name": "Read", "args": {"path": "a"}},
+        {"type": "tool", "name": "Write", "args": {"path": "b", "content": "x"}}))
+    assertions = [{"type": "tool_sequence", "value": ["read", "write"]},
+                  {"type": "tool_sequence", "value": ["write", "read"]},
+                  {"type": "tool_args", "value": {"tool": "write", "arguments": {"path": "b"}}},
+                  {"type": "tool_args", "value": {"tool": "read", "arguments": {"path": "b"}}}]
+    assert [a["passed"] for a in bench.check_assertions({"assertions": assertions}, parsed, tmp_path, False)] == [True, False, True, False]
+
+
+def test_promptfoo_skips_unrepresentable_and_ungraded_cases(suite):
+    suite["cases"] = [{"id": "mixed", "prompt": "p", "assertions": [{"type": "contains", "value": "x"}, {"type": "tool_called", "value": "read"}]},
+                      {"id": "empty", "prompt": "p", "assertions": []}]
+    text = bench.export_promptfoo(suite)
+    assert 'skipped case "mixed": unsupported assertions: tool_called' in text
+    assert 'skipped case "empty": no assertions' in text
+    assert "output.length" not in text and "type: contains" not in text and "not equivalent" in text
+
+
+def test_optional_peak_memory_is_reported_as_estimate(suite, monkeypatch):
+    from agent_eval.benchmark import memory_probe
+
+    class Sampler:
+        def __init__(self, pid):
+            self.peak_bytes = 12345
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(memory_probe, "PeakMemorySampler", Sampler)
+    suite["cases"] = suite["cases"][:1]
+    res = bench.run_suite(suite, variants=["baseline"], sample_memory=True)
+    assert res["runs"][0]["peak_memory_bytes"] == 12345
+    metric = mt(res)[("peak_memory_bytes", "baseline")]
+    assert metric["value"] == 12345 and metric["status"] == "estimated"
+
+
+def test_legacy_results_regrade_from_recorded_assertions(tmp_path, capsys):
+    import argparse
+
+    cases = [{"id": name, "expect_trigger": None} for name in ("empty", "graded", "unknown")]
+    runs = [R("empty", "baseline", True),
+            R("graded", "baseline", True, assertions=[{"type": "contains", "passed": True}]),
+            {k: v for k, v in R("unknown", "baseline", True).items() if k != "assertions"}]
+    source, output = tmp_path / "old.json", tmp_path / "new.json"
+    source.write_text(json.dumps({"kind": "bench", "suite": {"name": "old", "cases": cases}, "runs": runs}))
+    parser = argparse.ArgumentParser()
+    bench.register(parser.add_subparsers())
+    args = parser.parse_args(["bench", "--from-results", str(source), "-o", str(output)])
+    assert args.fn(args) == 0
+    capsys.readouterr()
+    result = json.loads(output.read_text())
+    assert [r["passed"] for r in result["runs"]] == [None, True, None]
+    assert result["tables"]["stats"]["baseline"]["n"] == 1
+
+
+def test_result_summary_records_whether_cases_are_graded(suite):
+    cases = {c["id"]: c for c in bench.suite_summary(suite)["cases"]}
+    assert cases["miss"]["graded"] is False
+    assert cases["up"]["graded"] is True

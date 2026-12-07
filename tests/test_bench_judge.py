@@ -4,7 +4,8 @@ import sys
 
 import pytest
 
-from agent_eval import bench, bench_judge
+from agent_eval.benchmark import bench
+from agent_eval.benchmark import bench_judge
 
 SCRIPT = ("import sys,json;p=sys.argv[1];o=p.split('<agent_output>')[1];"
           "print('noise', json.dumps({'score': 0.9 if 'GOOD' in o else 0.1, 'pass': True, 'reason': 'secret reason'}))")

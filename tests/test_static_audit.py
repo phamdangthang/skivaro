@@ -1,7 +1,10 @@
 from pathlib import Path
 
 from agent_eval import cli
-from agent_eval.static_audit import audit_agent, audit_paths, audit_skill, parse_frontmatter
+from agent_eval.audit.static_audit import audit_agent
+from agent_eval.audit.static_audit import audit_paths
+from agent_eval.audit.static_audit import audit_skill
+from agent_eval.audit.static_audit import parse_frontmatter
 
 GOOD = """---
 name: demo-skill
@@ -91,7 +94,7 @@ def test_broken_symlink_and_review_queue(tmp_path):
     mk(tmp_path, "demo-skill", GOOD)
     mk(tmp_path, "bad", "---\nname: Bad--Name\ndescription: hi\n---\nx")
     os.symlink(tmp_path / "does-not-exist", tmp_path / "ghost")
-    from agent_eval.static_audit import find_skills
+    from agent_eval.audit.static_audit import find_skills
     res = audit_paths(find_skills(tmp_path), [], [tmp_path])
     f = {x["id"]: x for x in res["findings"]}
     assert f["broken-symlink"]["status"] == "confirmed" and f["broken-symlink"]["evidence"] == [str(tmp_path / "ghost")]
@@ -222,7 +225,7 @@ def test_audit_result_has_new_keys_and_critical_weight(tmp_path):
     assert res["kind"] == "audit" and {"metrics", "compatibility", "graph"} <= set(res)
     assert "demo-skill" in res["compatibility"] and res["graph"] == {"edges": []}
     assert not any(k.startswith("_") for k in res["skills"][0])
-    from agent_eval.static_audit import _review_queue
+    from agent_eval.audit.static_audit import _review_queue
     from agent_eval.schema import Finding
     q = _review_queue([{"path": "p", "name": "n", "est_tokens_total": 1}],
                       [Finding("security-x", "t", "confirmed", "critical", "", ["p"])])

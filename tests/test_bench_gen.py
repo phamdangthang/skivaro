@@ -3,8 +3,10 @@ import json
 
 import pytest
 
-from agent_eval import bench, bench_gen, cache
-from agent_eval.adapters import OmpAdapter
+from agent_eval.benchmark import bench
+from agent_eval.benchmark import bench_gen
+from agent_eval import cache
+from agent_eval.trace.adapters import OmpAdapter
 
 
 @pytest.fixture(autouse=True)
@@ -50,8 +52,9 @@ def logs(tmp_path):
 
 def test_positive_and_negative_cases_with_privacy_filters(logs):
     suite, st = bench_gen.build_suite("demo", cwd="/work/p", adapters=logs)
-    pos = [c for c in suite["cases"] if c["expect_trigger"]]
-    neg = [c for c in suite["cases"] if not c["expect_trigger"]]
+    pos = [c for c in suite["cases"] if c["_observed_trigger"]]
+    neg = [c for c in suite["cases"] if not c["_observed_trigger"]]
+    assert all(c["expect_trigger"] is None for c in suite["cases"])
     assert len(pos) == 5 and len(neg) == 3  # 4 normal + the long one; password/blob sessions skipped
     assert st["skipped_sensitive_or_empty"] == 2
     assert all(len(c["prompt"]) <= bench_gen.PROMPT_MAX and c["assertions"] == [] for c in suite["cases"])
@@ -64,7 +67,7 @@ def test_selection_is_deterministic_and_capped(logs):
     a, _ = bench_gen.build_suite("demo", max_cases=2, negatives=1, adapters=logs)
     b, _ = bench_gen.build_suite("demo", max_cases=2, negatives=1, adapters=logs)
     assert a == b
-    assert [c["expect_trigger"] for c in a["cases"]].count(True) == 2 and len(a["cases"]) == 3
+    assert [c["_observed_trigger"] for c in a["cases"]].count(True) == 2 and len(a["cases"]) == 3
 
 
 def test_suite_validates_with_bench_and_split_is_mixed(logs, tmp_path):
@@ -74,6 +77,15 @@ def test_suite_validates_with_bench_and_split_is_mixed(logs, tmp_path):
     suite, _ = bench_gen.build_suite("demo", skill_dir=str(skill), adapters=logs)
     s = bench.validate_suite(suite)
     assert s["skill"] == str(skill.resolve()) and len(s["cases"]) == len(suite["cases"])
+    assert all(c["expect_trigger"] is None for c in s["cases"])
+    case_id = s["cases"][0]["id"]
+    observed = {"case": case_id, "variant": "current", "runtime": "omp", "model": None, "rep": 0,
+                "status": "ok", "passed": None, "activated": True}
+    assert bench.summarize([observed], s)["tables"]["trigger"]["n"] == 0
+    suite["cases"][0]["expect_trigger"] = True
+    assert bench.validate_suite(suite)["cases"][0]["expect_trigger"] is True
+    reviewed = bench.validate_suite(suite)
+    assert bench.summarize([observed], reviewed)["tables"]["trigger"]["n"] == 1
     assert {c["split"] for c in suite["cases"]} == {"dev", "holdout"}
 
 
@@ -87,7 +99,9 @@ def test_command_writes_file_and_warns(logs, tmp_path, monkeypatch, capsys):
     assert args.fn(args) == 0
     err = capsys.readouterr().err
     assert "your own" in err and "skill directory not found" in err
-    assert json.loads(out.read_text())["cases"]
+    cases = json.loads(out.read_text())["cases"]
+    assert any(c["_observed_trigger"] for c in cases)
+    assert all(c["expect_trigger"] is None for c in cases)
     bad = p.parse_args(["bench-gen", "--skill", "nope", "-o", str(out)])
     assert bad.fn(bad) == 2
 

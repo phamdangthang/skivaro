@@ -1,4 +1,6 @@
-from agent_eval.portability import RUNTIMES, scan_agent, scan_skill
+from agent_eval.audit.portability import RUNTIMES
+from agent_eval.audit.portability import scan_agent
+from agent_eval.audit.portability import scan_skill
 
 
 def mk(tmp_path, skill, files=None):

@@ -5,7 +5,7 @@ Usage: python scripts/crosscheck_omp.py   (needs omp installed; read-only)
 import json, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from agent_eval.adapters.omp import OmpAdapter
+from agent_eval.trace.adapters.omp import OmpAdapter
 
 raw = subprocess.run(["omp", "stats", "--json"], capture_output=True, text=True).stdout
 ov = json.loads(raw[raw.index("{"):])["overall"]

@@ -3,9 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from agent_eval import cache, cli
-from agent_eval.adapters import GenericAdapter, builtin_adapters, sniff_adapter
-from agent_eval.trace_analysis import analyze
+from agent_eval import cache
+from agent_eval import cli
+from agent_eval.trace.adapters import GenericAdapter
+from agent_eval.trace.adapters import builtin_adapters
+from agent_eval.trace.adapters import sniff_adapter
+from agent_eval.trace.trace_analysis import analyze
 
 FX = Path(__file__).parent / "fixtures"
 

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from agent_eval import cache
-from agent_eval.adapters import builtin_adapters
+from agent_eval.trace.adapters import builtin_adapters
 
 FX = Path(__file__).parent / "fixtures"
 
@@ -65,7 +65,7 @@ def test_disabled_cache_writes_nothing(cache_root):
 
 
 def test_generic_adapter_is_never_cached(cache_root, tmp_path):
-    from agent_eval.adapters import GenericAdapter
+    from agent_eval.trace.adapters import GenericAdapter
 
     p = tmp_path / "g.jsonl"
     p.write_text('{"k": "z"}\n')

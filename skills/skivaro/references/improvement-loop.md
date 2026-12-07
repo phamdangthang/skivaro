@@ -38,8 +38,10 @@ Generated from `src/agent_eval/playbook.py`; do not edit by hand.
 | `agent-description-missing` | Add a description saying when to delegate to this agent | Orchestrator cannot choose the agent | low | low | re-run audit | `findings_count` |
 | `agent-empty-body` | Write the agent prompt or delete the file | Agent has no instructions | low | low | re-run audit | `findings_count` |
 | `agent-name-missing` | Add `name` | Required field absent | low | low | re-run audit | `findings_count` |
+| `agent-needed` | Keep the agent and preserve its responsibility | Ablation suggests the agent contributes to task success | low | medium | ablate | `success_rate` |
 | `agent-no-frontmatter` | Add frontmatter (name, description, tools) | Agent file lacks metadata | low | low | re-run audit | `findings_count` |
 | `agent-prompt-large` | Move reference material out of the prompt into on-demand files | Large prompt paid on every delegation | medium | medium | compare trace before/after | `tokens_after_activation` |
+| `agent-removable` | Review whether to remove or consolidate the agent | Ablation suggests the agent may not improve the measured tasks | medium | high | ablate | `success_rate` |
 | `agent-tools-unspecified` | List only the tools the agent needs | Unrestricted tools: broad default permissions | low | medium | re-run audit | `findings_count` |
 | `agent-unknown-key` | Remove or rename the key for the target runtime | Key not recognised by this runtime | low | low | re-run audit | `findings_count` |
 | `arch-missing-skill-ref` | Install the skill or fix the reference | Agent points to a skill that does not exist | low | low | re-run audit | `findings_count` |
@@ -77,6 +79,8 @@ Generated from `src/agent_eval/playbook.py`; do not edit by hand.
 | `impact-not-significant` | Add cases or repeats until the effect is statistically supported | Apparent uplift is within noise | low | low | bench paired | `success_rate` |
 | `impact-regression` | Inspect what the skill instructs for this task; fix or narrow its scope | Skill makes this task worse than no skill | medium | medium | bench paired | `regression_count` |
 | `instruction-conflict-candidate` | Decide which directive wins and state the priority | Two directives pull in opposite directions | medium | medium | bench paired | `success_rate` |
+| `instruction-semantic-conflict` | Review both instructions and state their scope or precedence | Instructions may impose conflicting obligations | medium | medium | bench paired | `success_rate` |
+| `instruction-semantic-unclear` | Replace ambiguous wording with concrete, checkable criteria | The instruction may permit inconsistent interpretations | medium | medium | bench paired | `success_rate` |
 | `instruction-needed-section` | Keep the section; do not trim it | Ablation lost cases without it | low | low | ablate | `success_rate` |
 | `instruction-no-error-handling` | Say what to do when a step fails | No recovery path: failures cascade | medium | low | bench paired | `success_rate` |
 | `instruction-no-output-contract` | Define the expected output format | Output shape is left open | low | low | bench paired | `success_rate` |
@@ -130,3 +134,5 @@ Generated from `src/agent_eval/playbook.py`; do not edit by hand.
 | `trigger-false` | Narrow the description; add 'not for ...' | Skill triggers on unrelated tasks | low | medium | bench paired | `trigger_precision` |
 | `trigger-missed` | Rewrite the description to name when to use the skill | Skill not triggered: description does not match how users phrase the task | low | medium | bench paired | `trigger_recall` |
 | `trigger-wrong-skill` | Make the competing skills' descriptions distinct: name when to use / not use each | Another skill was selected: descriptions compete | medium | medium | bench paired | `selection_accuracy` |
+
+For proposals from `skivaro improve`, `skivaro verify improvements.json --yes` runs this verify step automatically (paired original vs edited temp copy, blinded grading, non-inferiority decision); see [improve](improve.md#verify).

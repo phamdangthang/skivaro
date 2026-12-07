@@ -1,6 +1,6 @@
 import re
 
-from agent_eval import dashboard
+from agent_eval.report import dashboard
 from agent_eval.schema import CATEGORIES
 
 ANSI = re.compile(r"\x1b\[")

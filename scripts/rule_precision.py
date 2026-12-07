@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from agent_eval import static_audit  # noqa: E402
+from agent_eval.audit import static_audit  # noqa: E402
 
 CORPUS = ROOT / "tests" / "corpus"
 CONFIRMED_MIN_PRECISION = 0.95

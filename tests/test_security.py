@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from agent_eval.security import scan_agent, scan_skill
+from agent_eval.audit.security import scan_agent
+from agent_eval.audit.security import scan_skill
 
 AWS = "AKIA" + "IOSFODNN7EXAMPLQ"
 SK = "sk-ant-" + "api03abcdefghijklmnopqrstuvwxyz1234"

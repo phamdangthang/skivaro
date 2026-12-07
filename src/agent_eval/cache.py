@@ -15,7 +15,10 @@ import os
 from dataclasses import asdict
 from pathlib import Path
 
-from .schema import ModelCall, Session, SkillRead, ToolCall
+from agent_eval.schema import ModelCall
+from agent_eval.schema import Session
+from agent_eval.schema import SkillRead
+from agent_eval.schema import ToolCall
 
 _cfg: dict = {"enabled": True, "root": None}
 

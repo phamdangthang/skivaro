@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from agent_eval import bench, bench_ablate
+from agent_eval.benchmark import bench
+from agent_eval.benchmark import bench_ablate
 
 FAKE = str(Path(__file__).parents[1] / "examples" / "bench" / "fake_agent.py")
 SKILL = """---

@@ -2,7 +2,8 @@ import getpass
 import json
 from pathlib import Path
 
-from agent_eval.redact import mask_secrets, redact_bundle
+from agent_eval.redact import mask_secrets
+from agent_eval.redact import redact_bundle
 
 HOME = str(Path.home())
 SID = "0a1b2c3d-4e5f-6789-abcd-ef0123456789"

@@ -1,11 +1,11 @@
 import re
 from pathlib import Path
 
-from agent_eval import playbook
+from agent_eval.report import playbook
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "agent_eval"
 ROOT = Path(__file__).resolve().parents[1]
-ID_RE = re.compile(r"""["']((?:security|portability|context|instruction|arch|structure|tool|cost|reliability|adherence|task|trigger|impact|cross-model|frontmatter|name|description|compatibility|metadata|agent)-[a-z0-9-]+|broken-link|broken-symlink|reference-chain|duplicate-skill-name|duplicate-paragraph|skill-too-long|skill-body-large|no-frontmatter|non-spec-keys|hardcoded-path|repeated-tool-call|tool-failure-rate|failed-model-calls|cache-not-reused|parser-notes|subagent-logs-missing)["']""")
+ID_RE = re.compile(r"""["']((?:security|portability|context|instruction|arch|structure|tool|cost|reliability|adherence|task|trigger|impact|cross-model|frontmatter|name|description|compatibility|metadata|agent)-[a-z0-9-]*[a-z0-9]|broken-link|broken-symlink|reference-chain|duplicate-skill-name|duplicate-paragraph|skill-too-long|skill-body-large|no-frontmatter|non-spec-keys|hardcoded-path|repeated-tool-call|tool-failure-rate|failed-model-calls|cache-not-reused|parser-notes|subagent-logs-missing)["']""")
 
 
 def _emitted_ids() -> set[str]:

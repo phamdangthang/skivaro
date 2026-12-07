@@ -1,4 +1,4 @@
-"""skivaro: doctor | audit | trace | report | compare | history | bench | ablate | judge-calibrate | bench-gen. Local and read-only except `bench` (explicit, budget-capped)."""
+"""skivaro: doctor | audit | trace | report | compare | history | bench | ablate | judge-calibrate | bench-gen | improve | verify. Local and read-only except `bench` (explicit, budget-capped)."""
 
 from __future__ import annotations
 
@@ -11,10 +11,20 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import config, dashboard, history, insights, redact, report, static_audit
-from .adapters import GenericAdapter, builtin_adapters, sniff_adapter
-from .schema import SCHEMA_VERSION
-from .trace_analysis import analyze
+from agent_eval import config
+from agent_eval.report import dashboard
+from agent_eval.report import graph
+from agent_eval.report import history
+from agent_eval.report import insights
+from agent_eval import redact
+from agent_eval.report import report
+from agent_eval.report import report_html
+from agent_eval.audit import static_audit
+from agent_eval.trace.adapters import GenericAdapter
+from agent_eval.trace.adapters import builtin_adapters
+from agent_eval.trace.adapters import sniff_adapter
+from agent_eval.schema import SCHEMA_VERSION
+from agent_eval.trace.trace_analysis import analyze
 
 SEVERITIES = ["info", "low", "medium", "high", "critical"]
 
@@ -126,8 +136,21 @@ def run_audit(args) -> dict | int:
         else:
             sd = static_audit.find_skills(pp)
             skill_dirs += sd
-            workspace_agents = static_audit.find_workspace_agents(pp)
+            skill_roots = [d.resolve() for d in sd]
+            workspace_agents = [a for a in static_audit.find_workspace_agents(pp)
+                                if not any(a.resolve().is_relative_to(root) for root in skill_roots)]
             agent_files += workspace_agents
+            # In a mixed directory, discover standalone agent definitions too, but
+            # never treat a skill's own documentation as agent files.
+            if sd and pp.is_dir() and pp not in sd:
+                for candidate in sorted(pp.iterdir()):
+                    if (candidate.suffix != ".md" or candidate.name == "SKILL.md"
+                            or candidate.is_symlink() or not candidate.is_file()):
+                        continue
+                    fm, _, _ = static_audit.parse_frontmatter(static_audit.security.read_text(candidate))
+                    if fm and all(isinstance(fm.get(key), str) and fm[key].strip()
+                                  for key in ("name", "description")):
+                        agent_files.append(candidate)
             if not sd and not workspace_agents:
                 agent_files += static_audit.find_agent_files(pp)
     seen, uniq = set(), []
@@ -140,7 +163,7 @@ def run_audit(args) -> dict | int:
         if a.resolve() not in seen_a:
             seen_a.add(a.resolve())
             uniq_a.append(a)
-    if not uniq and not uniq_a:
+    if not uniq and not uniq_a and not getattr(args, "allow_empty", False):
         print("nothing to audit: pass a path, or --skills / --agents to scan default runtime roots", file=sys.stderr)
         return 2
     roots = [Path(p).expanduser() for p in args.paths if Path(p).expanduser().is_dir()]
@@ -168,6 +191,29 @@ def cmd_audit(args) -> int:
         text += "\n" + " ".join(dashboard._filter_notes({"filters": filters})) + "\n"
     _emit(text, args.output)
     return code
+
+
+# ------------------------------------------------------------------ graph
+def cmd_graph(args) -> int:
+    if args.format == "html" and not args.output:
+        print("error: --format html requires -o PATH", file=sys.stderr)
+        return 2
+    args.allow_empty = True
+    result = run_audit(args)
+    if isinstance(result, int):
+        return result
+    observed = None
+    if args.trace:
+        tr = run_trace(argparse.Namespace(runtime=args.runtime, path=None, adapter=None, since=args.since, cwd=None,
+                                          limit=args.limit, include_subagents=True, top=10, pricing=None))
+        if isinstance(tr, int):
+            return tr
+        observed = tr["agent_skill_usage"]
+    data = graph.build(result, observed)
+    text = graph.mermaid(data) if args.format == "mermaid" else (
+        graph.html(data) if args.format == "html" else json.dumps(data, indent=2, ensure_ascii=False))
+    _emit(text, args.output)
+    return 0
 
 
 # ------------------------------------------------------------------ trace
@@ -225,7 +271,7 @@ def run_trace(args) -> dict | int:
     if not sessions:
         print("no sessions matched the filters", file=sys.stderr)
         return 2
-    from . import pricing
+    from agent_eval.trace import pricing
 
     caps = {n: a.capabilities for n, a in adapters.items() if n in {s.runtime for s in sessions}}
     return analyze(sessions, caps, subagents_excluded=not args.include_subagents,
@@ -238,6 +284,8 @@ def cmd_trace(args) -> int:
         return res
     if args.redact:
         res = redact.redact_bundle(res)
+    if args.format == "html":
+        return report_html.run_cli(args, dashboard.normalize(res))
     _emit(report.to_json(res) if args.format == "json" else report.trace_md(res, args.top), args.output)
     return 0
 
@@ -276,6 +324,115 @@ def _render(fmt: str, args, md, text, data) -> str:
     return text(_use_color(args.color, args.output), width)
 
 
+_SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+def _semantic_findings(path: str) -> list[dict] | None:
+    """Findings from `skivaro semantic --yes -o file`; None (after an error message) when the file is unusable."""
+    from dataclasses import asdict, fields
+
+    from agent_eval.schema import Finding
+
+    def bad(why: str) -> None:
+        print(f"error: --semantic-json {path}: {why}", file=sys.stderr)
+
+    try:
+        d = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        bad(f"cannot read: {e}")
+        return None
+    if not isinstance(d, dict) or d.get("kind") != "semantic_review" or not isinstance(d.get("findings"), list):
+        bad('expected `skivaro semantic -o` output (kind "semantic_review" with a findings list)')
+        return None
+    if d.get("dry_run") is not False:
+        bad("dry run with no model results; re-run `skivaro semantic ... --yes -o file` first")
+        return None
+    known = {f.name for f in fields(Finding)}
+    out = []
+    for i, f in enumerate(d["findings"]):
+        if not isinstance(f, dict):
+            bad(f"findings[{i}] is not an object")
+            return None
+        missing = [k for k in ("id", "title", "severity", "detail", "evidence") if k not in f]
+        if (missing or not all(isinstance(f[k], str) and f[k].strip() for k in ("id", "title", "detail"))
+                or f["id"] not in ("instruction-semantic-conflict", "instruction-semantic-unclear")
+                or f["severity"] not in ("low", "medium", "high")
+                or not isinstance(f["evidence"], list) or not f["evidence"]
+                or not all(isinstance(e, str) and re.search(r":\d+$", e) for e in f["evidence"])
+                or any(v is not None and not isinstance(v, str) for k, v in f.items()
+                       if k in known and k != "evidence")):
+            bad(f"findings[{i}] is malformed: expected a semantic finding with severity low/medium/high "
+                "and cited path:line evidence" + (f" (missing {', '.join(missing)})" if missing else ""))
+            return None
+        # Model-judged text is never runtime proof: force the claim level whatever the file says.
+        item = {k: v for k, v in f.items() if k in known}
+        item.update(status="suspected", verification_status="not_tested", evidence_type="file")
+        out.append(asdict(Finding(**item)))
+    return out
+
+
+def _behavior_findings(path: str) -> list[dict] | None:
+    from dataclasses import asdict
+
+    from agent_eval.improve.behavior_eval import NOTE
+    from agent_eval.schema import Finding
+
+    def bad(message: str) -> None:
+        print(f"error: --behavior-json {path}: {message}", file=sys.stderr)
+
+    try:
+        doc = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        bad(f"cannot read: {exc}")
+        return None
+    if (not isinstance(doc, dict) or doc.get("kind") != "behavior_review"
+            or doc.get("dry_run") is not False or doc.get("status") not in ("complete", "partial")
+            or not isinstance(doc.get("results"), list)):
+        bad("expected a completed or partial behavior review with results, not a dry run or failed call")
+        return None
+    findings = []
+    for i, result in enumerate(doc["results"]):
+        if not isinstance(result, dict):
+            bad(f"results[{i}] must be an object")
+            return None
+        ident, verdict, refs = result.get("id"), result.get("verdict"), result.get("evidence")
+        if (not isinstance(ident, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", ident)
+                or verdict not in ("supported", "violated", "not_tested") or not isinstance(refs, list)):
+            bad(f"results[{i}] has an invalid criterion id, verdict, or evidence")
+            return None
+        if verdict == "not_tested":
+            if refs or result.get("status") != "not_tested":
+                bad(f"results[{i}] has inconsistent not_tested evidence or status")
+                return None
+            continue
+        if (result.get("status") != "suspected" or not refs
+                or not all(isinstance(ref, dict) and set(ref) == {"event_id"}
+                           and isinstance(ref["event_id"], str)
+                           and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", ref["event_id"]) for ref in refs)):
+            bad(f"results[{i}] needs suspected status and cited event IDs")
+            return None
+        findings.append(asdict(Finding(
+            id="behavior-review", title=f"Behavior criterion {ident}: {verdict}", status="suspected",
+            severity="low" if verdict == "violated" else "info",
+            detail=f"Model-judged {verdict}. {NOTE}",
+            evidence=[ref["event_id"] for ref in refs], target=ident, evidence_type="trace",
+            verification_method="human_review", verification_status="not_tested")))
+    if doc["status"] == "partial":
+        print(f"warning: --behavior-json {path}: review is partial; some claims were not assessed", file=sys.stderr)
+    return findings
+
+
+def _merge_semantic(audit: dict | None, found: list[dict]) -> dict:
+    if audit is None:
+        audit = {"kind": "audit", "skills": [], "agents": [], "findings": [], "review_queue": [], "metrics": [],
+                 "compatibility": {}, "graph": {}}
+    have = {(f["id"], f["title"], tuple(f.get("evidence") or [])) for f in audit["findings"]}
+    audit["findings"] = sorted(audit["findings"] + [f for f in found
+                               if (f["id"], f["title"], tuple(f["evidence"])) not in have],
+                               key=lambda x: (_SEV_ORDER.get(x["severity"], 9), x["id"]))
+    return audit
+
+
 def cmd_report(args) -> int:
     ns = argparse.Namespace
     audit = trace = bench = None
@@ -302,6 +459,16 @@ def cmd_report(args) -> int:
         bench = _part(args.bench, "bench")
         if bench is None:
             return 2
+    if args.semantic_json:
+        found = _semantic_findings(args.semantic_json)
+        if found is None:
+            return 2
+        audit = _merge_semantic(audit, found)
+    if args.behavior_json:
+        found = _behavior_findings(args.behavior_json)
+        if found is None:
+            return 2
+        audit = _merge_semantic(audit, found)
     if not (audit or trace or bench):
         print("nothing to report: pass a path, --bench/--audit-json/--trace-json, or run `skivaro doctor`", file=sys.stderr)
         return 2
@@ -321,6 +488,11 @@ def cmd_report(args) -> int:
         print(f"history: {history.append(bundle)}", file=sys.stderr)
     if args.redact:
         bundle = redact.redact_bundle(bundle)
+    if report_html.wants_html(args):
+        return report_html.run_cli(args, bundle) or code
+    if args.serve:
+        print("error: --serve needs --format html", file=sys.stderr)
+        return 2
     _emit(_render(args.format, args, lambda: dashboard.render_md(bundle, args.detail),
                   lambda c, w: dashboard.render_text(bundle, color=c, width=w, detail=args.detail), bundle), args.output)
     return code
@@ -377,6 +549,19 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--fail-on-high", action="store_true", help="same as --fail-on high")
     a.set_defaults(fn=cmd_audit)
 
+    g = sub.add_parser("graph", help="visualize agent–skill declarations and references (--trace adds observed edges)")
+    g.add_argument("paths", nargs="*", help="skill dir, SKILL.md, agent file or a directory of them")
+    g.add_argument("--skills", action="store_true", help="also scan default skill roots")
+    g.add_argument("--agents", action="store_true", help="also scan default agent roots")
+    g.add_argument("--format", choices=["mermaid", "html", "json"], default="mermaid")
+    g.add_argument("-o", "--output", help="output path (required for HTML)")
+    g.add_argument("--trace", action="store_true",
+                   help="add edges observed in subagent traces (a skill file was read; not proof it was followed)")
+    g.add_argument("--runtime", default="auto", help="with --trace: runtime whose logs to read")
+    g.add_argument("--since", help="with --trace: e.g. 7d, 12h or 2026-01-31 (by file mtime)")
+    g.add_argument("--limit", type=int, help="with --trace: most recent N log files")
+    g.set_defaults(fn=cmd_graph)
+
     t = sub.add_parser("trace", help="analyse real execution logs", parents=[common])
     t.add_argument("--runtime", default="auto")
     t.add_argument("--path", action="append", help="file or directory of logs (repeatable); default: runtime roots")
@@ -387,7 +572,8 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--include-subagents", action=argparse.BooleanOptionalAction, default=True)
     t.add_argument("--pricing", help="JSON price table overriding the bundled one (USD per million tokens)")
     t.add_argument("--top", type=int, default=10)
-    t.add_argument("--format", choices=["md", "json"], default="md")
+    t.add_argument("--format", choices=["md", "json", "html"], default="md")
+    report_html.add_html_args(t, serve=False)
     t.add_argument("-o", "--output")
     t.set_defaults(fn=cmd_trace)
 
@@ -405,8 +591,12 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--audit-json", help="reuse a saved audit/report JSON instead of running the audit")
     r.add_argument("--trace-json", help="reuse a saved trace/report JSON instead of reading logs")
     r.add_argument("--pricing", help="JSON price table override for trace cost")
-    r.add_argument("--format", choices=["auto", "text", "md", "json"], default="auto",
-                   help="auto = coloured text on a TTY, Markdown otherwise (agents)")
+    r.add_argument("--semantic-json", help="`skivaro semantic --yes -o` output; its findings join the audit as suspected "
+                   "(model-judged, quoted evidence, runtime impact not verified)")
+    r.add_argument("--behavior-json", help="completed `skivaro behavior` JSON; include cited, suspected results")
+    r.add_argument("--format", choices=["auto", "text", "md", "json", "html"], default="auto",
+                   help="auto = coloured text on a TTY, Markdown otherwise (agents); html = single-file report (--open, --serve)")
+    report_html.add_html_args(r)
     r.add_argument("--color", choices=["auto", "always", "never"], default="auto")
     r.add_argument("-o", "--output")
     r.add_argument("--fail-on", **fail)
@@ -434,16 +624,33 @@ def main(argv: list[str] | None = None) -> int:
     h.add_argument("-o", "--output")
     h.set_defaults(fn=cmd_history)
 
-    from . import bench, bench_ablate, bench_gen, bench_judge
+    from agent_eval.benchmark import agent_ablate
+    from agent_eval.apply import apply_server
+    from agent_eval.improve import behavior_eval
+    from agent_eval.benchmark import bench
+    from agent_eval.benchmark import bench_ablate
+    from agent_eval.benchmark import bench_gen
+    from agent_eval.benchmark import bench_judge
+    from agent_eval.trace import case_candidates
+    from agent_eval.improve import improve
+    from agent_eval.integrations import langfuse_import
+    from agent_eval.report import score
+    from agent_eval.improve import semantic_eval
+    from agent_eval.improve import verify
+    from agent_eval.trace import telemetry
 
-    for mod in (bench, bench_ablate, bench_judge, bench_gen):
+    for mod in (bench, bench_ablate, bench_judge, bench_gen, apply_server, improve, telemetry, semantic_eval,
+                agent_ablate, score, behavior_eval, case_candidates, langfuse_import, verify):
         mod.register(sub)
+    from agent_eval import install_commands
+
+    install_commands.register(sub)
     args = ap.parse_args(argv)
     if getattr(args, "no_cache", False):
-        from . import cache
+        from agent_eval import cache
 
         cache.configure(False)
-    return args.fn(args)
+    return (getattr(args, "fn", None) or args.func)(args)  # `score` registers its handler as `func`
 
 
 if __name__ == "__main__":

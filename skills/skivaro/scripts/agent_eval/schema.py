@@ -71,12 +71,13 @@ def categorize(finding_id: str) -> str:
 
 # Tool-name -> category, shared by every runtime (names compared lower-case).
 TOOL_CATEGORIES = {
-    "read": {"read", "view", "cat", "encoded_read", "notebookread", "read_file", "open"},
+    "read": {"read", "view", "cat", "encoded_read", "notebookread", "read_file", "open",
+             "read_many_files"},
     "search": {"grep", "glob", "find", "search", "ls", "list", "ast_grep", "codebase_search", "list_dir",
-               "file_search", "lsp"},
+               "file_search", "lsp", "list_directory", "search_file_content"},
     "edit": {"edit", "write", "multiedit", "notebookedit", "apply_patch", "encoded_edit", "ast_edit",
-             "write_file", "str_replace", "create"},
-    "exec": {"bash", "shell", "exec", "exec_command", "local_shell", "run", "eval", "terminal", "shell_command"},
+             "write_file", "str_replace", "create", "replace"},
+    "exec": {"bash", "shell", "exec", "exec_command", "local_shell", "run", "eval", "terminal", "shell_command", "run_shell_command"},
     "subagent": {"task", "agent", "spawn", "delegate"},
     "web": {"webfetch", "websearch", "web_search", "fetch", "browser", "web_fetch"},
 }
@@ -130,10 +131,17 @@ class SkillRead:
     session_id: str
     source_ref: str
     skill: str
-    # "skill_tool": runtime's dedicated skill tool (activation). "file_read": a SKILL.md was read
-    # (probably activation, but could be an edit/inspection).
+    # "skill_tool": runtime's dedicated skill tool. "file_read" / "skill_uri" / "bash_read": a read-type tool or a
+    # pure-read shell command loaded the SKILL.md. "file_edit" / "bash_write": it was changed. "mention": other tools.
     via: str = "file_read"
     is_subagent: bool = False
+    # What the tool call did with the skill file: "activation" (read-type tool, the skill was loaded),
+    # "authoring" (edit/write/mkdir/... on it) or "mention" (task/grep/glob/... that only names it).
+    intent: str = "activation"
+    call_id: str | None = None  # id of the tool call that made the read (links it to the tool result)
+    # Result of that call: "ok" (result not an error), "failed" (result isError), "unknown" (no result logged, or the
+    # runtime does not flag errors). Failed reads are not activations.
+    outcome: str = "unknown"
 
 
 @dataclass
@@ -154,6 +162,10 @@ class Session:
     bad_lines: int = 0
     compactions: int | None = None  # None = runtime log does not record compaction
     reference_reads: list[str] = field(default_factory=list)  # "<skill>/<relative path>" of non-SKILL.md skill files read
+    # Subagent sessions only: the agent name taken from the spawning call or the runtime's own metadata; "unknown"
+    # when it cannot be derived (never guessed). ``agent_source`` says where the name came from.
+    agent_name: str | None = None
+    agent_source: str | None = None
 
 
 @dataclass

@@ -11,7 +11,10 @@ import os
 import re
 from pathlib import Path
 
-from .security import ASSIGN_RE, PLACEHOLDER_RE, SECRET_PATTERNS, mask
+from agent_eval.audit.security import ASSIGN_RE
+from agent_eval.audit.security import PLACEHOLDER_RE
+from agent_eval.audit.security import SECRET_PATTERNS
+from agent_eval.audit.security import mask
 
 _PRIVATE_BLOCK_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")

@@ -1,6 +1,6 @@
 import json
 
-from agent_eval import history
+from agent_eval.report import history
 
 B = {"kind": "report", "created": "2026-12-01T10:00:00", "audit": {"findings": [{"id": "x", "severity": "high"}, {"id": "y", "severity": "low"}], "metrics": []},
      "trace": {"metrics": [{"metric": "total_tokens", "value": 1000, "unit": "tokens", "status": "measured", "group": "token_cost"},

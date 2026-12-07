@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from agent_eval.instructions import cross_file_conflicts, scan
+from agent_eval.audit.instructions import cross_file_conflicts
+from agent_eval.audit.instructions import scan
 
 P = Path("x.md")
 FILLER = "\n".join(f"Line {i} explains the topic." for i in range(20))
@@ -64,3 +65,37 @@ def test_reference_docs_skip_missing_section_hints_and_frontmatter():
     assert "instruction-no-stop-condition" in ids(scan(P, FILLER, 0))
     assert "instruction-vague" not in ids(scan(P, "---\ntitle: appropriate relevant properly\n---\nok\n", 0))
     assert "instruction-no-error-handling" not in ids(scan(P, FILLER + "\nIf the file is unreadable, skip it.\n", 0))
+
+
+def conflicts(*bodies):
+    files = [(Path(f"f{i}.md"), b, 0) for i, b in enumerate(bodies)]
+    return [f for f in cross_file_conflicts(files) if f.id == "instruction-conflict-candidate"]
+
+
+def test_clear_contradiction_reports_as_low_suspected():
+    got = conflicts("Always run lint before commit.", "Never run lint before commit.")
+    assert len(got) == 1 and got[0].status == "suspected" and got[0].severity == "low"
+    assert got[0].evidence == ["f0.md:1", "f1.md:1"]
+    got = [f for f in scan(P, "Always run X before commit.\nNever run X before commit.\n", 0)
+           if f.id == "instruction-conflict-candidate"]
+    assert len(got) == 1
+
+
+def test_different_verbs_about_overlapping_words_do_not_conflict():
+    # shape of a "verify before writing" rule vs a "do not emit unverified code" rule
+    verify = "Fetch the docs first. Memorized signatures in this reference file MUST be confirmed against live docs first."
+    emit = "Do not emit any of these examples without confirming in current docs."
+    assert conflicts(verify, emit) == []
+    # shape of "records are wrong for entities" vs "do not retrofit an entity into a record"
+    record = "A record is wrong for entities, or where two instances with equal fields must still be distinct."
+    retrofit = "Do not retrofit a managed entity into a record, which has structural equality."
+    assert conflicts(record, retrofit) == []
+
+
+def test_same_verb_different_object_or_circumstance_does_not_conflict():
+    assert conflicts("Always run lint before commit.", "Never run migrations before commit.") == []
+    assert conflicts("Always run the tests before commit.", "Never run the tests against production.") == []
+    assert conflicts("Always use the shared client.", "Never use a global singleton.") == []
+    # same verb, but each rule is about a different object that only shares one noun
+    assert conflicts("An interrupted write must leave the store readable at its previous state.",
+                     "## Secrets Never Leave The Secure Store") == []
