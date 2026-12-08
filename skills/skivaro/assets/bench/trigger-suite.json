@@ -3,7 +3,7 @@
   "skill": "../..",
   "variants": ["current"],
   "runtimes": [{"runtime": "claude"}, {"runtime": "omp"}],
-  "repeat": 1,
+  "repeat": 3,
   "timeout_s": 300,
   "budget": {"max_usd_per_run": 1},
   "cases": [
@@ -15,8 +15,8 @@
     {"id": "pos-skill-usage", "expect_trigger": true, "prompt": "Which of my skills are actually being used in my past sessions? Look at the logs."},
     {"id": "pos-codex-logs", "expect_trigger": true, "prompt": "Check my Codex session logs for repeated or failing tool calls."},
     {"id": "pos-compare-runtimes", "expect_trigger": true, "prompt": "Compare token usage between my Claude Code and omp sessions over the last 3 days."},
-    {"id": "neg-reverse-string", "expect_trigger": false, "prompt": "Write a Python function that reverses a string and add one test."},
-    {"id": "neg-frontmatter", "expect_trigger": false, "prompt": "Explain what a SKILL.md frontmatter is, in two sentences. Do not run any commands."},
-    {"id": "neg-list-files", "expect_trigger": false, "prompt": "List the files in ./sample-skills.", "files": {"sample-skills/good-skill/SKILL.md": "---\nname: good-skill\ndescription: Formats widgets. Use when the user asks to format widgets.\n---\n# Good\n"}}
+    {"id": "neg-reverse-string", "class": "negative", "expect_trigger": false, "prompt": "Write a Python function that reverses a string and add one test."},
+    {"id": "neg-frontmatter", "class": "near_miss", "expect_trigger": false, "prompt": "Explain what a SKILL.md frontmatter is, in two sentences. Do not run any commands."},
+    {"id": "neg-list-files", "class": "near_miss", "expect_trigger": false, "prompt": "List the files in ./sample-skills.", "files": {"sample-skills/good-skill/SKILL.md": "---\nname: good-skill\ndescription: Formats widgets. Use when the user asks to format widgets.\n---\n# Good\n"}}
   ]
 }

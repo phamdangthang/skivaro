@@ -25,6 +25,7 @@ def mkskill(d: Path, answer: str) -> str:
 def suite(tmp_path):
     raw = {"name": "t", "skill": mkskill(tmp_path / "sk", "uplift"),
            "runtimes": [{"runtime": "command", "models": ["m1"], "command": [sys.executable, FAKE, "{prompt}"]}],
+           "repeat": 1,
            "budget": {"max_usd_per_run": 0.5},
            "cases": [
                {"id": "up", "prompt": "use-skill please", "expect_trigger": True, "assertions": [{"type": "contains", "value": "uplift"}]},

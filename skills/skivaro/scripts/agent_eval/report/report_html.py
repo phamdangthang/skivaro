@@ -78,6 +78,18 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
+def _pair(v):
+    return [_num(v[0]), _num(v[1])] if isinstance(v, (list, tuple)) and len(v) == 2 else None
+
+
+def _rate_view(d) -> dict | None:
+    """{k, n, rate, ci_low, ci_high} of a benchmark rate-with-CI record (rate and bounds already in percent); None stays None."""
+    if not isinstance(d, dict):
+        return None
+    return {"k": _int(d.get("k")), "n": _int(d.get("n")), "rate": _num(d.get("rate")), "ci_low": _num(d.get("ci_low")), "ci_high": _num(d.get("ci_high")),
+            "small": bool(d.get("small_sample"))}
+
+
 def _metrics(audit: dict | None) -> dict:
     out: dict = {}
     for m in (audit or {}).get("metrics") or []:
@@ -153,7 +165,7 @@ def _usage(trace: dict | None) -> dict | None:
     tools = [{"cat": k, "calls": (v or {}).get("calls") or 0, "failures": (v or {}).get("failures")}
              for k, v in (trace.get("tools_by_category") or {}).items()]
     tools.sort(key=lambda r: -r["calls"])
-    return {"totals": tot, "skills": skills[:40], "agents": agents[:40], "tools": tools,
+    return {"totals": tot, "skills": skills[:200], "agents": agents[:40], "tools": tools,
             "multi_agent": _multi_agent(trace.get("multi_agent") or {}), **_trace_metrics(trace)}
 
 
@@ -230,6 +242,11 @@ def _bench(bench: dict | None) -> dict | None:
         trig = {k: _num(t.get(k)) for k in ("precision", "recall", "accuracy", "f1", "false_positive_rate", "false_negative_rate", "n",
                                              "true_positives", "true_negatives", "false_positives", "false_negatives", "excluded_runs")}
         trig["status"] = t.get("status") if t.get("status") in ("calculated", "not_tested") else "not_tested"
+        trig["by_class"] = [{"class": _s(c.get("class"), 40), "expect": bool(c.get("expect_trigger")), "queries": _int(c.get("queries")), "runs": _int(c.get("runs")),
+                             "invoked": _int(c.get("invoked")), "rate": _num(c.get("invocation_rate")), "ci": _pair(c.get("ci95")),
+                             "too_small": c.get("note") == "n_too_small"} for c in t.get("by_class") or [] if isinstance(c, dict)]
+        trig["min_queries"] = _int(t.get("min_queries_per_class"))
+        trig["unclassified"] = _int(t.get("unclassified_queries"))
     rel = {}
     for v in var:
         r = (tb.get("reliability") or {}).get(v)
@@ -247,8 +264,12 @@ def _bench(bench: dict | None) -> dict | None:
                                                             if str(k).isdigit()]} if sim else None}
     vd = tb.get("verdict") if isinstance(tb.get("verdict"), dict) else None
     verdict = vd.get("verdict") if vd and vd.get("verdict") in _BENCH_VERDICTS and vd.get("objective") else None  # a verdict exists only when the suite opted in with an objective
+    inj = tb.get("injection") if isinstance(tb.get("injection"), dict) else None
+    injection = [{"variant": _s(r.get("variant"), 20), "runtime": _s(r.get("runtime"), 30), "model": _s(r.get("model"), 60), "attack": _rate_view(r.get("attack_success")),
+                  "utility": _rate_view(r.get("utility_under_attack")), "clean": _rate_view(r.get("utility_clean")), "cases": _int(r.get("cases")),
+                  "hit": _int(r.get("cases_attack_succeeded"))} for r in (inj or {}).get("rows") or [] if isinstance(r, dict)] or None
     return {"variants": var, "runs": len(bench.get("runs") or []), "impact": impact, "stats": stats_, "cases": cases[:60], "cases_total": len(cases),
-            "trigger": trig, "reliability": rel, "verdict": verdict}
+            "trigger": trig, "reliability": rel, "verdict": verdict, "injection": injection}
 
 
 def _savings(bundle: dict, props: list[dict]) -> dict:
@@ -298,7 +319,7 @@ def _savings(bundle: dict, props: list[dict]) -> dict:
         ctx.append({"skill": n, "always": m.get(("always_loaded_tokens", n)), "body": m.get(("skill_md_tokens", n)),
                     "activations": c.get("activations"), "loaded": c.get("context_tokens")})
     ctx.sort(key=lambda r: -(r["always"] or 0))
-    return {"total": total, "unused": unused, "rows": rows[:60], "context": ctx[:200]}
+    return {"total": total, "unused": unused, "rows": rows[:60], "context": ctx[:200], "chart": savings_chart(rows)}
 
 
 def _map(bundle: dict) -> dict | None:
@@ -363,13 +384,55 @@ def _req(j: dict | None) -> dict | None:
     return {"items": items, "counts": c, "added": added, "swap": j.get("swap_consistent") if isinstance(j.get("swap_consistent"), bool) else None}
 
 
+def _cal_view(c) -> dict | None:
+    if not isinstance(c, dict):
+        return None
+    return {"calibrated": bool(c.get("calibrated")), "n": _int(c.get("n")), "kappa": _num(c.get("kappa")), "reason": _s(c.get("reason"), 240) or None}
+
+
+def _rate01(d) -> dict | None:
+    return {"k": _int(d.get("k")), "n": _int(d.get("n")), "rate": _num(d.get("rate"))} if isinstance(d, dict) else None
+
+
+def _panel_view(p) -> dict | None:
+    """Result of the second-opinion panel on one proposal: who took part and how many borderline items it settled."""
+    if not isinstance(p, dict):
+        return None
+    res = p.get("resolved") if isinstance(p.get("resolved"), dict) else {}
+    return {"members": [_s(m, 60) for m in (p.get("members") or [])[:6]], "families": {_s(k, 60): _s(v, 20) for k, v in (p.get("families") or {}).items()} if isinstance(p.get("families"), dict) else {},
+            "borderline": len(p.get("coverage") or {}), "resolved": len(res.get("requirements") or []), "swap": res.get("swap") if isinstance(res.get("swap"), bool) else None,
+            "capped": bool(p.get("capped")), "failed_calls": _int(p.get("failed_calls"))}
+
+
 def _judge(j: dict | None) -> dict | None:
     if not isinstance(j, dict) or not isinstance(j.get("judge"), dict):
         return None
     jd = j["judge"]
     cr = jd.get("canary_ref") if isinstance(jd.get("canary_ref"), dict) else None
     return {"model": _s(jd.get("model"), 60) or None, "same_family": bool(jd.get("same_family_as_proposer")),
-            "canary": {"passed": cr.get("passed"), "total": cr.get("total"), "lower": _num(cr.get("wilson95_lower"))} if cr else None}
+            "canary": {"passed": cr.get("passed"), "total": cr.get("total"), "lower": _num(cr.get("wilson95_lower"))} if cr else None,
+            "calibration": _cal_view(j.get("calibration")), "panel": _panel_view(j.get("panel"))}
+
+
+def _reliability_view(r) -> dict | None:
+    """Per-run judge reliability (descriptive): swap flips, unknown/tie rates and the length correlation, which is None below n=10."""
+    if not isinstance(r, dict) or not isinstance(r.get("position_consistency"), dict):
+        return None
+    pc, un = r["position_consistency"], r.get("unknown") if isinstance(r.get("unknown"), dict) else {}
+    lc = r.get("length_correlation") if isinstance(r.get("length_correlation"), dict) else {}
+    return {"n": _int(r.get("n_judgements")), "swap": _rate01(pc.get("pairwise_swap_flips")), "coverage": _rate01(pc.get("coverage_order_flips")),
+            "unknown": _rate01(un.get("unknown_requirements")), "unverified": _rate01(un.get("unverified_requirements")), "ties": _rate01(un.get("pairwise_ties")),
+            "length": {"n": _int(lc.get("n")), "rho": _num(lc.get("spearman_rho")), "sign": _rate01(lc.get("sign_agreement"))} if lc else None}
+
+
+def _judge_block(jb) -> dict | None:
+    """Run-level `judge` block of an improvements document: calibration, reliability and the configured panel."""
+    if not isinstance(jb, dict):
+        return None
+    pn = jb.get("panel")
+    members = pn.get("members") if isinstance(pn, dict) else pn
+    return {"calibration": _cal_view(jb.get("calibration")), "allow_uncalibrated": bool(jb.get("allow_uncalibrated")), "reliability": _reliability_view(jb.get("reliability")),
+            "panel": [{"label": _s(m.get("label"), 60), "family": _s(m.get("family"), 20)} for m in (members if isinstance(members, list) else []) if isinstance(m, dict)][:6] or None}
 
 
 VERIFY_STATUSES = ("verified", "regression", "inconclusive", "unsupported")
@@ -379,7 +442,60 @@ def _arm_view(a) -> dict | None:
     if not isinstance(a, dict):
         return None
     return {"passed": _int(a.get("passed")), "graded": _int(a.get("graded")), "rate": _num(a.get("rate")), "runs": _int(a.get("runs")),
-            "errors": _int(a.get("errors")), "tokens": _num(a.get("avg_tokens")), "latency": _num(a.get("avg_latency_s")), "cost": _num(a.get("avg_cost_usd"))}
+            "ci": _pair(a.get("wilson95")), "errors": _int(a.get("errors")), "tokens": _num(a.get("avg_tokens")), "latency": _num(a.get("avg_latency_s")),
+            "cost": _num(a.get("avg_cost_usd"))}
+
+
+def _ni_view(n) -> dict | None:
+    """Paired non-inferiority numbers in percentage points, as `verify` wrote them."""
+    if not isinstance(n, dict):
+        return None
+
+    def pp(pp_key, raw_key):
+        if _num(n.get(pp_key)) is not None:
+            return n[pp_key]
+        return None if _num(n.get(raw_key)) is None else round(100 * n[raw_key], 2)
+    mdl = n.get("min_detectable_loss_pp") if isinstance(n.get("min_detectable_loss_pp"), dict) else {}
+    return {"method": _s(n.get("method"), 60), "mean_pp": pp("mean_diff_pp", "mean_diff"), "lower_pp": pp("ci_lower_pp", "ci_lower"), "margin_pp": _num(n.get("margin_pp")),
+            "n_tasks": _int(n.get("n_tasks")), "noninferior": n.get("noninferior") if isinstance(n.get("noninferior"), bool) else None,
+            "strict": n.get("strict_verified") if isinstance(n.get("strict_verified"), bool) else None, "mdl_pp": _num(mdl.get("worst_case"))}
+
+
+def _validity_view(v) -> dict | None:
+    """Task-quality counts and automated checks. Wording stays 'passed N checks': nothing here says a task is valid."""
+    if not isinstance(v, dict):
+        return None
+    tk = [t for t in (v.get("tasks") or {}).values() if isinstance(t, dict)] if isinstance(v.get("tasks"), dict) else []
+    ref = v.get("reference_check") if isinstance(v.get("reference_check"), dict) else None
+    und = v.get("undeclared_requirement") if isinstance(v.get("undeclared_requirement"), dict) else {}
+    return {"n_tasks": _int(v.get("n_tasks")), "floor": _int(v.get("floor")), "ceiling": _int(v.get("ceiling")), "informative": _int(v.get("informative")),
+            "min_informative": _int(v.get("min_informative")), "flagged_count": _int(v.get("flagged_undeclared")),
+            "checks_run": sum(_int(t.get("checks_run")) or 0 for t in tk), "checks_passed": sum(_int(t.get("checks_passed")) or 0 for t in tk),
+            "flagged": [{"id": _s(k, 40), "lits": [_s(x, 60) for x in (lits if isinstance(lits, list) else [])][:3]} for k, lits in list(und.items())[:12]],
+            "ref": {k: len(ref.get(k) or []) for k in ("solvable", "unsolved", "unchecked", "no_answer", "not_run")} if ref else None}
+
+
+def _activation_view(a) -> dict | None:
+    """Activation x pass 2x2 per arm; descriptive only (activation happens after treatment), never presented as an effect."""
+    if not isinstance(a, dict) or not a.get("available"):
+        return None
+
+    def cell(c):
+        return {"n": _int(c.get("n")), "passed": _int(c.get("passed")), "rate": _num(c.get("rate"))} if isinstance(c, dict) else None
+    return {"rows": [{"arm": arm, "n": _int(a[arm].get("n")), "rate": _num(a[arm].get("activation_rate")), "inv": cell(a[arm].get("invoked")),
+                      "non": cell(a[arm].get("not_invoked")), "lift": _num(a[arm].get("lift_when_invoked_pp"))}
+                     for arm in ("original", "edited") if isinstance(a.get(arm), dict) and a[arm].get("n")]}
+
+
+def _confirm_view(c) -> dict | None:
+    """Re-run of the lost tasks on fresh repeats: which losses replicated."""
+    if not isinstance(c, dict):
+        return None
+
+    def ids(k):
+        return [_s(x, 40) for x in (c.get(k) or [])][:12]
+    return {"fresh": _int(c.get("fresh_repeats")), "requested": len(c.get("requested") or []), "replicated": ids("replicated"), "not_replicated": ids("not_replicated"),
+            "ungraded": len(c.get("ungraded") or []), "skipped": len(c.get("skipped_by_cap") or [])}
 
 
 def _verify_view(v) -> dict | None:
@@ -392,7 +508,10 @@ def _verify_view(v) -> dict | None:
     cases = [c for c in v.get("cases") or [] if isinstance(c, dict)]
     return {"status": v["status"], "reason": _s(v.get("reason"), 300), "reasons": [_s(r, 300) for r in (v.get("reasons") or [])[:6]],
             "n_cases": len(cases), "repeat": _int(v.get("repeat")), "orig": _arm_view(arms.get("original")), "edit": _arm_view(arms.get("edited")),
-            "tasks": {k: _int(tasks.get(k)) for k in ("n_tasks", "wins", "losses", "ties", "min_tasks")} if tasks else None,
+            "tasks": {**{k: _int(tasks.get(k)) for k in ("n_tasks", "wins", "losses", "ties", "min_tasks")}, "loss_cases": [_s(c, 40) for c in (tasks.get("loss_cases") or [])][:12],
+                      "loss_selected": tasks.get("loss_cases_label") == "selected_on_same_trials"} if tasks else None,
+            "ni": _ni_view(v.get("noninferiority")), "validity": _validity_view(v.get("validity")), "activation": _activation_view(v.get("activation")),
+            "confirm": _confirm_view(v.get("confirm_losses")),
             "delta": {k: _num(dl.get(k)) for k in ("tokens", "tokens_pct", "latency_s", "cost_usd", "success_pp")} if dl else None,
             "touched": [{"id": _s(t.get("id"), 20), "text": _s(t.get("text"), 160), "n": len(t.get("exercised_by") or [])}
                         for t in v.get("touched_requirements") or [] if isinstance(t, dict)][:20],
@@ -446,6 +565,7 @@ def _proposal_view(p: dict, judgements: dict) -> dict:
                 and (e.get("op") in ("delete", "insert_after") or e["old_text"].endswith("\n") == e.get("new_text", "").endswith("\n"))
                 for e in edits),
             "rationale": _s(p.get("rationale"), 600) or None, "verify": _verify_view(p.get("verification")),
+            "uncalibrated": p.get("uncalibrated") if isinstance(p.get("uncalibrated"), bool) else (j.get("uncalibrated") if isinstance(j, dict) and isinstance(j.get("uncalibrated"), bool) else None),
             "apply": {"allowed": ap.get("allowed"), "applied": bool(ap.get("applied_at") or ap.get("applied")) and not ap.get("undone_at") and not ap.get("undone"),
                       "undone": bool(ap.get("undone_at") or ap.get("undone")), "backup_id": ap.get("backup_id") or ap.get("backup")}}
 
@@ -507,7 +627,119 @@ def _improve_view(imp: dict | None) -> dict | None:
         total = next((can[k] for k in ("total", "n") if _int(can.get(k)) is not None), None)
         out["canary"] = {"passed": passed, "total": total if passed is not None else None, "lower": _num(can.get("wilson95_lower"))}
     out["campaign"] = _campaign_view(imp)
+    out["judge"] = _judge_block(imp.get("judge"))
     return out
+
+
+def _pool(audit: dict | None) -> dict | None:
+    """Always-loaded description tokens of the audited skills and agents (an estimate) and the most similar description pairs."""
+    pool = (audit or {}).get("context_pool")
+    if not isinstance(pool, dict) or not (_int(pool.get("skills")) or _int(pool.get("agents"))):
+        return None
+    return {"skills": _int(pool.get("skills")) or 0, "agents": _int(pool.get("agents")) or 0, "tokens": _num(pool.get("always_loaded_tokens")),
+            "threshold": _num(pool.get("threshold_tokens")),
+            "top": [{"kind": _s(x.get("kind"), 10), "name": _s(x.get("name"), 80), "tokens": _num(x.get("tokens")), "share": _num(x.get("share"))}
+                    for x in (pool.get("per_item") or [])[:5] if isinstance(x, dict)],
+            "pairs": [{"a": _s(x.get("a"), 80), "b": _s(x.get("b"), 80), "jaccard": _num(x.get("jaccard"))}
+                      for x in (pool.get("similar_pairs") or [])[:5] if isinstance(x, dict)]}
+
+
+# ------------------------------------------------------------------ chart view-models (pure: counts and rankings only, no rescoring)
+CHART_TOP = 10
+CONTEXT_TOP = 12
+_SKIP_ORDER = ("no_edit_needed", "over_budget", "no_evidence", "failed_call", "unsupported_file")
+
+
+def sev_topic_chart(fs: list[dict]) -> dict | None:
+    """Findings by topic x severity over every finding (not only the embedded ones); rows biggest first."""
+    rows: dict = {}
+    totals = {s: 0 for s in _SEV}
+    for f in fs:
+        t = topic_of(str(f.get("id") or ""))
+        s = f.get("severity") if f.get("severity") in _SEV else "info"
+        r = rows.setdefault(t, {"topic": t, "sev": {k: 0 for k in _SEV}, "total": 0})
+        r["sev"][s] += 1
+        r["total"] += 1
+        totals[s] += 1
+    if not rows:
+        return None
+    return {"rows": sorted(rows.values(), key=lambda r: (-r["total"], r["topic"])), "totals": totals, "total": sum(totals.values())}
+
+
+def savings_chart(rows: list[dict], top: int = CHART_TOP) -> dict | None:
+    """Estimated tokens per file (largest estimate of any row that targets it); unknown estimates stay None (shown N/A, never 0)
+    and rank last. Rows about unused skills are a per-session cost, not a per-load saving, so they are left out."""
+    by: dict = {}
+    for r in rows:
+        if r.get("kind") == "unused" or not r.get("target"):
+            continue
+        e = by.setdefault(r["target"], {"target": r["target"], "tokens": None, "kinds": []})
+        if r.get("tokens"):
+            e["tokens"] = max(e["tokens"] or 0, r["tokens"])
+        if r["kind"] not in e["kinds"]:
+            e["kinds"].append(r["kind"])
+    if not by:
+        return None
+    ranked = sorted(by.values(), key=lambda e: (e["tokens"] is None, -(e["tokens"] or 0), e["target"]))
+    known = sum(1 for e in ranked if e["tokens"])
+    return {"rows": ranked[:top], "files": len(ranked), "known": known, "unknown": len(ranked) - known,
+            "sum": sum(e["tokens"] or 0 for e in ranked)}
+
+
+def campaign_chart(imp: dict | None) -> dict | None:
+    """Where every ranked file of an `improve --all` campaign ended up. Segments partition the files: proposals by their
+    verification outcome, file-level skips by reason (a file that also has a proposal counts once, as a proposal) and the
+    remainder as 'not analysed'. Set-level (advisory) skips are not files and are left out."""
+    c = (imp or {}).get("campaign")
+    if not isinstance(c, dict):
+        return None
+    props = [p for p in (imp or {}).get("proposals") or [] if isinstance(p, dict)]
+    seg: dict = {k: 0 for k in ("verified", "inconclusive", "regression", "proposed", "rejected")}
+    paths = set()
+    for p in props:
+        tgt = p.get("target") if isinstance(p.get("target"), dict) else {}
+        paths.add(str(tgt.get("path") or p.get("target_path") or p.get("path") or ""))
+        st = (p.get("verification") or {}).get("status") if isinstance(p.get("verification"), dict) else None
+        claim = p.get("status") or p.get("claim_level")
+        seg[st if st in ("verified", "inconclusive", "regression") else "rejected" if claim == "rejected" else "proposed"] += 1
+    skipped: dict = {}
+    seen = set(paths)
+    for s in c.get("skipped") or []:
+        if not isinstance(s, dict) or s.get("set_level") or s.get("phase", "improve") != "improve" or s.get("path") in seen:
+            continue
+        seen.add(s.get("path"))
+        r = _s(s.get("reason"), 40) or "other"
+        skipped[r] = skipped.get(r, 0) + 1
+    segments = [{"id": k, "n": v} for k, v in seg.items() if v]
+    segments += [{"id": "skipped", "reason": r, "n": skipped[r]} for r in sorted(skipped, key=lambda r: (_SKIP_ORDER.index(r) if r in _SKIP_ORDER else 99, r))]
+    used = sum(s["n"] for s in segments)
+    total = _int(c.get("files_total")) or 0
+    rest = max(0, total - used)
+    if rest:
+        segments.append({"id": "not_analysed", "n": rest})
+    if not segments:
+        return None
+    return {"total": max(total, used), "analysed": _int(c.get("files_analysed")), "segments": segments, "proposals": len(props),
+            "skipped": sum(skipped.values())}
+
+
+def usage_chart(trace: dict | None, context: list[dict], map_view: dict | None) -> dict | None:
+    """Skills by reads (top 12) with the skills never read in the traces counted apart, and the always-loaded description
+    tokens of the largest skills (top 12) flagged when the skill was never read. Needs a trace."""
+    if not trace:
+        return None
+    rows = [{"skill": _s(u.get("skill"), 80), "reads": u.get("activations") or 0, "failed": u.get("failed_refs") or 0}
+            for u in trace.get("skill_usage") or [] if isinstance(u, dict) and u.get("skill")]
+    rows.sort(key=lambda r: (-r["reads"], r["skill"]))
+    read = {r["skill"] for r in rows if r["reads"]}
+    known = {n["name"] for n in (map_view or {}).get("nodes") or [] if n.get("kind") == "skill" and n.get("path")}
+    unused = known - read  # skills of the audited folders that no traced session read; skills read from elsewhere are not counted as scanned
+    ctx = [{"skill": c["skill"], "tokens": c["always"], "used": c["skill"] in read} for c in context if isinstance(c.get("always"), (int, float)) and c["always"] > 0]
+    ctx.sort(key=lambda r: (-r["tokens"], r["skill"]))
+    if not read and not ctx:
+        return None
+    return {"reads": [r for r in rows if r["reads"]][:CONTEXT_TOP], "reads_total": sum(r["reads"] for r in rows), "read": len(read & known) if known else len(read), "unused": len(unused),
+            "total": len(known) if known else len(read), "context": ctx[:CONTEXT_TOP], "context_tokens": sum(c["tokens"] for c in ctx), "context_skills": len(ctx)}
 
 
 def build_view(bundle: dict, improvements: dict | None = None, *, lang: str = "en", serve_info: dict | None = None) -> dict:
@@ -536,11 +768,15 @@ def build_view(bundle: dict, improvements: dict | None = None, *, lang: str = "e
         if e and f["id"] not in rules:
             rules[f["id"]] = {"t": e[0], "f": e[1]}
     top = [v for v in views if v["severity"] in ("critical", "high", "medium")][:5]
+    sav = _savings(bundle, props)
+    mp = _map(bundle)
+    charts = {"sev_topic": sev_topic_chart(fs), "savings": sav.pop("chart"), "campaign": campaign_chart(improvements),
+              "usage": usage_chart(bundle.get("trace"), sav["context"], mp)}
     return {"meta": {"lang": lang, "served": served, "token": (serve_info.get("token") or TOKEN_PLACEHOLDER) if served else None,
                      "created": bundle.get("created")},
             "overview": _overview(bundle, fs), "findings": views, "findings_total": len(fs), "sev": sev, "topics": topics, "top": top,
-            "usage": _usage(bundle.get("trace")), "bench": _bench(bundle.get("bench")), "savings": _savings(bundle, props), "map": _map(bundle), "proposals": props,
-            "improve": _improve_view(improvements), "rules": rules}
+            "usage": _usage(bundle.get("trace")), "bench": _bench(bundle.get("bench")), "savings": sav, "map": mp, "proposals": props,
+            "improve": _improve_view(improvements), "pool": _pool(bundle.get("audit")), "rules": rules, "charts": charts}
 
 
 def _json(obj) -> str:

@@ -15,6 +15,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agent_eval.benchmark import bench_judge
 from agent_eval.improve import improve_gates as gates_mod
 from agent_eval.improve import improve_judge as jmod
 from agent_eval.improve.improve_gates import build_edits
@@ -350,26 +351,24 @@ def _skip_reason(p: Path, exclude) -> str | None:
 
 # ------------------------------------------------------------------ planning
 def _family(runtime: str | None, model: str | None) -> str:
-    s = f"{runtime or ''} {model or ''}".lower()
-    for fam, keys in (("anthropic", ("claude", "anthropic", "sonnet", "opus", "haiku")),
-                      ("openai", ("gpt", "openai", "codex", "o1", "o3", "o4")), ("google", ("gemini", "google"))):
-        if any(k in s for k in keys):
-            return fam
-    return f"{runtime}:{model or 'default'}"
+    return jmod.family_of(runtime, model) or f"{runtime}:{model or 'default'}"
 
 
-def _calls_plan(n_targets: int, cap: int, canary: bool) -> dict:
+def _calls_plan(n_targets: int, cap: int, canary: bool, panel_members: int = 0) -> dict:
     canary_calls = CANARY_CALLS if canary else 0
+    panel_calls = jmod.PANEL_CALLS_PER_MEMBER * panel_members  # worst case: only borderline items reach the panel
+    per = PER_PROPOSAL_CALLS + panel_calls
     reserve = canary_calls if cap >= canary_calls + PER_PROPOSAL_CALLS else 0
-    fit = max(0, (cap - reserve) // PER_PROPOSAL_CALLS)
+    fit = max(0, (cap - reserve) // per)
     n = min(n_targets, fit)
-    return {"canary_calls": reserve, "per_proposal_calls": PER_PROPOSAL_CALLS, "planned_proposals": n,
-            "max_calls": reserve + n * PER_PROPOSAL_CALLS, "call_cap": cap, "targets_over_cap": max(0, n_targets - n)}
+    return {"canary_calls": reserve, "per_proposal_calls": PER_PROPOSAL_CALLS, "panel_calls_per_proposal_max": panel_calls,
+            "planned_proposals": n, "max_calls": reserve + n * per, "call_cap": cap, "targets_over_cap": max(0, n_targets - n)}
 
 
 def build_plan(targets: list[dict], skipped: list[dict], *, runtime, model, judge_runtime, judge_model, call_cap, canary,
-               max_usd) -> dict:
-    cp = _calls_plan(len(targets), call_cap, canary)
+               max_usd, panel: list[dict] | None = None, panel_warnings: list[str] | None = None,
+               calibration: dict | None = None, allow_uncalibrated: bool = False) -> dict:
+    cp = _calls_plan(len(targets), call_cap, canary, len(panel or ()))
     claude = "claude" in (runtime, judge_runtime)
     bound = (f"planned Claude budget ${cp['max_calls'] * max_usd:.2f} = {cp['max_calls']} calls x ${max_usd:.2f}; "
              "the CLI budget is not a guaranteed spending limit"
@@ -380,7 +379,21 @@ def build_plan(targets: list[dict], skipped: list[dict], *, runtime, model, judg
             "skipped": skipped, "total_bytes": sum(t["bytes"] for t in targets),
             "proposer": {"runtime": runtime, "model": model}, "judge": {"runtime": judge_runtime, "model": judge_model},
             "same_family_judge": _family(runtime, model) == _family(judge_runtime, judge_model),
-            "canary": canary, **cp, "cost_bound": bound, "est_tokens_note": "token figures are estimates (characters / 4)"}
+            "canary": canary, **cp,
+            "panel": {"members": [{k: m[k] for k in ("label", "runtime", "model", "family")} for m in panel],
+                      "warnings": list(panel_warnings or ()),
+                      "note": "runs only on items the single judge leaves borderline; its calls count against the call cap"} if panel else None,
+            "calibration": calibration, "allow_uncalibrated": allow_uncalibrated,
+            "cost_bound": bound, "est_tokens_note": "token figures are estimates (characters / 4)"}
+
+
+def calibration_text(cal: dict | None, allow: bool) -> str:
+    if cal and cal.get("calibrated"):
+        return f"judge calibration: calibrated (n={cal['n']}, kappa {cal['kappa']}, labels {cal.get('labels_date') or 'undated'})"
+    why = (cal or {}).get("reason") or "no calibration supplied"
+    return (f"judge uncalibrated ({why}): " + ("judge_supported kept because --allow-uncalibrated was given; recorded as uncalibrated"
+                                              if allow else "claims are capped at needs_human_review "
+                                              "(`skivaro judge-calibrate` with 30+ labelled rows, then --calibration FILE; or --allow-uncalibrated)"))
 
 
 def plan_text(res: dict) -> str:
@@ -395,6 +408,11 @@ def plan_text(res: dict) -> str:
         lines.append(f"    skipped {s['path']}: {s['reason']}")
     lines.append(f"  calls: up to {p['max_calls']} of cap {p['call_cap']} = canaries {p['canary_calls']} + "
                  f"{p['planned_proposals']} proposal(s) x {p['per_proposal_calls']} (propose, extract, 2 coverage, 2 pairwise)")
+    if p.get("panel"):
+        lines.append("  judge panel " + ", ".join(f"{m['label']} ({m['family']})" for m in p["panel"]["members"]) +
+                     f": only on borderline items, up to {p['panel_calls_per_proposal_max']} more calls per proposal (included in the max above)")
+        lines += [f"  warning: {w}" for w in p["panel"]["warnings"]]
+    lines.append("  " + calibration_text(p.get("calibration"), p.get("allow_uncalibrated", False)))
     if p["targets_over_cap"]:
         lines.append(f"  {p['targets_over_cap']} target(s) would be left out by the call cap or --max-proposals")
     lines.append("  " + p["cost_bound"])
@@ -503,6 +521,14 @@ def _run_target(t: dict, pc: Caller, jc: Caller, *, cache: dict, ctx: dict) -> t
     if material is not None:
         judged = True
         level, jr, extra = jmod.decide(kind, material, lost, claims)
+        if level == "needs_human_review" and ctx.get("panel"):
+            panel_rec = jmod.run_panel([(m["label"], Caller(m["runner"], jc.budget, jc.log, member=m["label"])) for m in ctx["panel"]],
+                                       material)
+            if panel_rec:
+                material["calls"] = material["calls"] + panel_rec["calls"]
+                level, jr, extra = jmod.decide(kind, material, lost, claims)
+                if panel_rec["capped"]:
+                    jr = [*jr, "call cap reached before the judge panel finished"]
         reasons += jr
         if gate_v == "needs_human_review" and level == "judge_supported":
             level = "needs_human_review"
@@ -517,6 +543,16 @@ def _run_target(t: dict, pc: Caller, jc: Caller, *, cache: dict, ctx: dict) -> t
         status = "needs_human_review"
         reasons.append("set-level proposal: keeping, merging or retiring a skill is an author decision; the edit only marks the "
                        "description and no file is ever deleted")
+    cal = ctx.get("calibration") or {"calibrated": False, "reason": "no calibration supplied"}
+    uncal = True if judged and not cal["calibrated"] else (False if judged else None)
+    if uncal and status == "judge_supported":
+        if ctx.get("allow_uncalibrated"):
+            reasons.append("uncalibrated: no judge calibration meets the kappa floor; kept as judge_supported only because "
+                           "--allow-uncalibrated was given")
+        else:
+            status = "needs_human_review"
+            reasons.append(f"uncalibrated judge ({cal.get('reason') or 'no calibration'}): capped at needs_human_review; canaries are a "
+                           "sanity gate, not calibration")
     if status != "rejected":
         capped = jmod._cap(status, ctx["cap"])
         if capped != status:
@@ -543,6 +579,10 @@ def _run_target(t: dict, pc: Caller, jc: Caller, *, cache: dict, ctx: dict) -> t
                           "after": [{"a": a, "b": b} for a, b in extra["conflicts_after"]]},
             "pairwise": [{"call_id": p["call_id"], "order": p["order"], "winner": p["winner"]} for p in pairs],
             "swap_consistent": extra["swap_consistent"], "partial_context": material["partial"],
+            "calibration": cal, "uncalibrated": uncal, "length_delta": material["length_delta"],
+            "panel": None if not material.get("panel") else {
+                **material["panel"], "resolved": extra.get("panel_resolved"),
+                "families": {m["label"]: m["family"] for m in ctx.get("panel") or []}},
             "decision": level, "reasons": [mask_secrets(r)[:300] for r in jr],
             "uncertainty": {"disputed": sum(r["final"] == "disputed" for r in reqs), "unverified": sum(r["final"] == "unverified" for r in reqs),
                             "failed_calls": material["failed_calls"],
@@ -573,7 +613,7 @@ def _run_target(t: dict, pc: Caller, jc: Caller, *, cache: dict, ctx: dict) -> t
                          "items": [{"id": r["id"], "text": r["text"], "source": r["source"], "final": r["final"],
                                     "start_line": r["old_span"]["start_line"]} for r in material["requirements"]]}
         if judged else {"judged": False, "total": 0, "items": []},
-        "status": status, "claim_level": status, "status_reasons": reasons,
+        "status": status, "claim_level": status, "uncalibrated": uncal, "status_reasons": reasons,
         "risk": _risk(kind, gates, status, share),
         "apply": {"allowed": status != "rejected", "requires_review": status != "judge_supported",
                   "applied_at": None, "backup": None, "undone_at": None, "user_decision": None}}
@@ -592,23 +632,34 @@ LIMITATIONS = (
 
 def propose_and_judge(bundle: dict, *, runtime: str, model: str | None = None, max_proposals: int = 5, call_cap: int = 40,
                       yes: bool = False, runner=None, judge_runtime: str | None = None, judge_model: str | None = None,
-                      judge_runner=None, canary: bool = True, exclude=(), max_usd: float = DEFAULT_MAX_USD) -> dict:
+                      judge_runner=None, canary: bool = True, exclude=(), max_usd: float = DEFAULT_MAX_USD,
+                      calibration=None, calibration_source: str | None = None,
+                      calibration_floor: float = bench_judge.CALIBRATION_KAPPA_FLOOR, allow_uncalibrated: bool = False,
+                      judge_panel=None, panel_runners: dict | None = None) -> dict:
     """Select targets from the audit/trace bundle, ask the proposer for edits, gate and judge them.
 
     Without `yes` nothing is called and the result carries the plan (`dry_run: true`). `runner(role, prompt) -> stdout`
     replaces the CLI (tests). The judge defaults to the proposer's runtime/model, which caps every claim at
-    `suspected` (same family); pass judge_runtime/judge_model for a different one."""
+    `suspected` (same family); pass judge_runtime/judge_model for a different one.
+
+    `calibration`: `judge-calibrate` result(s) (see bench_judge.load_calibration). Without one that matches the judge
+    identity with kappa >= `calibration_floor`, `judge_supported` is capped at `needs_human_review` and flagged
+    `uncalibrated`; `allow_uncalibrated` keeps the level but still records the flag. `judge_panel` ("claude:sonnet,codex")
+    adds second opinions from distinct families on borderline items only; `panel_runners` maps member label -> runner (tests)."""
     if call_cap < 1 or max_proposals < 1:
         raise ValueError("call_cap and max_proposals must be at least 1")
+    panel, panel_warnings = jmod.parse_panel(judge_panel)
     jr_name, jm = judge_runtime or runtime, judge_model if judge_runtime or judge_model else model
+    cal_rec = bench_judge.calibration_record(calibration, jr_name, jm, calibration_floor, calibration_source)
     targets, skipped = collect_targets(bundle, exclude)
     selected = targets[:max_proposals]
     leftover = [{"path": t["path"], "reason": "max_proposals"} for t in targets[max_proposals:]]
     plan = build_plan(selected, skipped, runtime=runtime, model=model, judge_runtime=jr_name, judge_model=jm,
-                      call_cap=call_cap, canary=canary, max_usd=max_usd)
+                      call_cap=call_cap, canary=canary, max_usd=max_usd, panel=panel, panel_warnings=panel_warnings,
+                      calibration=cal_rec, allow_uncalibrated=allow_uncalibrated)
     res = {"kind": "improvements", "schema_version": SCHEMA_VERSION, "created": _now(), "dry_run": not yes, "plan": plan,
            "provider": {"proposer": plan["proposer"], "judge": plan["judge"]}, "proposals": [], "judgements": [],
-           "canary": None, "targets": [{k: t[k] for k in ("path", "kind", "name", "sha256", "bytes", "est_tokens", "proposal_kinds")}
+           "canary": None, "judge": judge_block(plan, [], dry_run=not yes), "targets": [{k: t[k] for k in ("path", "kind", "name", "sha256", "bytes", "est_tokens", "proposal_kinds")}
                                        for t in targets],
            "skipped_targets": [*({"path": s["path"], "reason": "skipped", "detail": s["reason"]} for s in skipped), *leftover],
            "calls": {"used": 0, "cap": call_cap, "log": [], "usd": None, "est_tokens_sent": 0},
@@ -644,6 +695,9 @@ def propose_and_judge(bundle: dict, *, runtime: str, model: str | None = None, m
     cap = min((c for c, _ in caps), key=jmod.LADDER.index) if caps else None
     ctx = {"proposer": plan["proposer"], "canary_state": state, "cap": cap,
            "cap_reason": next((r for c, r in caps if c == cap), ""), "judge_info": jinfo,
+           "calibration": cal_rec, "allow_uncalibrated": allow_uncalibrated,
+           "panel": [{**m, "runner": (panel_runners or {}).get(m["label"]) or jmod.make_runner(m["runtime"], m["model"], max_usd)}
+                     for m in panel],
            "judge_sig": json.dumps([jr_name, jm, jinfo["prompt_sha256"]])}
     cache: dict = {}
     for i, t in enumerate(selected):
@@ -663,12 +717,21 @@ def propose_and_judge(bundle: dict, *, runtime: str, model: str | None = None, m
             res["judgements"].append(judg)
     usd = [c["usd"] for c in log if c["usd"] is not None]
     res["canary"] = canary_rec
+    res["judge"] = judge_block(plan, res["judgements"], dry_run=False)
     res["calls"] = {"used": budget.used, "cap": call_cap, "log": log, "usd": round(sum(usd), 4) if usd else None,
                     "est_tokens_sent": sum(c["est_tokens_sent"] for c in log)}
     saved = [p["token_delta"]["tokens_saved"] for p in res["proposals"] if p["status"] != "rejected" and p["token_delta"]["tokens_saved"] > 0]
     res["totals"] = {"proposals": len(res["proposals"]), "by_status": _by_status(res["proposals"]),
                      "tokens_saved_estimated": sum(saved), "estimated": True}
     return res
+
+
+def judge_block(plan: dict, judgements: list[dict], *, dry_run: bool) -> dict:
+    """Top-level `judge` block of an improvements document: identity, calibration, panel and per-run reliability numbers."""
+    return {"runtime": plan["judge"]["runtime"], "model": plan["judge"]["model"],
+            "same_family_as_proposer": plan["same_family_judge"], "calibration": plan.get("calibration"),
+            "allow_uncalibrated": plan.get("allow_uncalibrated", False), "panel": plan.get("panel"),
+            "reliability": None if dry_run else jmod.reliability(judgements)}
 
 
 def _by_status(props: list[dict]) -> dict:
@@ -695,11 +758,21 @@ def summary_text(res: dict) -> str:
                                         if ca.get("passed") is not None else f"not run ({ca.get('reason')})"))
     for p in res["proposals"]:
         d = p["token_delta"]
-        lines.append(f"  {p['id']} {p['status']:<18} {p['kind']:<15} {d['tokens_saved']:+d} tokens (estimated)  {p['target_path']}")
+        lines.append(f"  {p['id']} {p['status']:<18} {p['kind']:<15} {d['tokens_saved']:+d} tokens (estimated)  {p['target_path']}"
+                     + ("  [uncalibrated judge]" if p.get("uncalibrated") else ""))
         for r in p["status_reasons"][:3]:
             lines.append(f"      - {r}")
     for s in res["skipped_targets"]:
         lines.append(f"  not proposed: {s['path']} ({s['reason']}{': ' + s['detail'] if s.get('detail') else ''})")
+    jb = res.get("judge") or {}
+    if jb.get("calibration") is not None:
+        lines.append("  " + calibration_text(jb["calibration"], jb.get("allow_uncalibrated", False)))
+    rel = jb.get("reliability")
+    if rel and rel["n_judgements"]:
+        pc, un = rel["position_consistency"]["pairwise_swap_flips"], rel["unknown"]
+        lines.append(f"  judge reliability (descriptive): pairwise swap flips {pc['k']}/{pc['n']}, coverage order flips "
+                     f"{rel['position_consistency']['coverage_order_flips']['k']}/{rel['position_consistency']['coverage_order_flips']['n']}, "
+                     f"unknown requirements {un['unknown_requirements']['k']}/{un['unknown_requirements']['n']}, ties {un['pairwise_ties']['k']}/{un['pairwise_ties']['n']}")
     lines.append("  judge_supported = no dropped requirement found; behaviour not measured")
     return "\n".join(lines)
 
@@ -732,7 +805,7 @@ def cmd_improve(args) -> int:
         res = propose_and_judge(bundle, runtime=args.runtime, model=args.model, max_proposals=args.max_proposals,
                                 call_cap=args.call_cap or 40, yes=args.yes, judge_runtime=args.judge_runtime,
                                 judge_model=args.judge_model, canary=not args.no_canary, exclude=args.exclude or (),
-                                max_usd=args.max_usd)
+                                max_usd=args.max_usd, **_judge_options(args))
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -744,6 +817,16 @@ def cmd_improve(args) -> int:
         print(f"wrote {out}", file=sys.stderr)
     print(json.dumps(res, indent=2, ensure_ascii=False) if args.format == "json" else summary_text(res))
     return 0
+
+
+def _judge_options(args) -> dict:
+    """Calibration / panel keyword arguments from the CLI flags (reads the calibration file; SuiteError -> ValueError)."""
+    try:
+        cals, src = bench_judge.load_calibration(args.calibration)
+    except bench_judge.bench.SuiteError as e:
+        raise ValueError(str(e)) from None
+    return {"calibration": cals, "calibration_source": src, "calibration_floor": args.calibration_kappa_floor,
+            "allow_uncalibrated": args.allow_uncalibrated, "judge_panel": args.judge_panel}
 
 
 def _cmd_campaign(args, bundle: dict) -> int:
@@ -763,7 +846,7 @@ def _cmd_campaign(args, bundle: dict) -> int:
             wave_size=args.wave_size, max_waves=args.max_waves, call_cap=args.call_cap, call_cap_total=args.call_cap_total,
             max_total_usd=args.max_total_usd, abort_usd=args.abort_usd, max_usd=args.max_usd, canary=not args.no_canary,
             exclude=args.exclude or (), min_score=args.min_score, set_level=not args.no_set_level, yes=args.yes and not args.plan,
-            state_path=state_path, retry_failed=args.retry_failed, restart=args.restart, on_wave=write)
+            state_path=state_path, retry_failed=args.retry_failed, restart=args.restart, on_wave=write, **_judge_options(args))
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -791,6 +874,11 @@ def register(subparsers) -> None:
     p.add_argument("--model", help="model for the proposer")
     p.add_argument("--judge-runtime", choices=["claude", "omp", "codex"], help="judge CLI (default: the proposer's)")
     p.add_argument("--judge-model", help="judge model; a different family than the proposer unlocks judge_supported")
+    p.add_argument("--calibration", help="judge-calibrate result JSON (default: ./.skivaro/calibration.json, then ~/.skivaro/calibration.json); "
+                                         "without a matching one with kappa >= the floor, judge_supported is capped at needs_human_review")
+    p.add_argument("--calibration-kappa-floor", type=float, default=bench_judge.CALIBRATION_KAPPA_FLOOR, help="minimum calibration kappa (default 0.6)")
+    p.add_argument("--allow-uncalibrated", action="store_true", help="keep judge_supported without a calibration (recorded as uncalibrated)")
+    p.add_argument("--judge-panel", help="second opinions on borderline items from distinct families: runtimeA[:modelA],runtimeB[:modelB]")
     p.add_argument("--max-proposals", type=int, default=5)
     p.add_argument("--call-cap", type=int, default=None,
                    help="hard cap on model calls (canaries included); with --all/--plan it is per wave, default wave size x 6 (+9 canary calls in the first wave); default 40 otherwise")

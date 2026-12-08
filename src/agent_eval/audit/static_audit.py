@@ -13,7 +13,9 @@ import shutil
 import subprocess
 
 from agent_eval.audit import architecture
+from agent_eval.audit import hidden
 from agent_eval.audit import instructions
+from agent_eval.audit import lint
 from agent_eval.audit import portability
 from agent_eval.audit import security
 from agent_eval.schema import Finding
@@ -37,6 +39,10 @@ CONDITIONAL_RE = re.compile(r"\b(if|when|unless|only|whenever|sections?)\b", re.
 EXAMPLE_RE = re.compile(r"\b(?:e\.g\.|i\.e\.)|\b(?:for example|examples?|such as|(?:may|might|could)\s+(?:justify|benefit|need|want|add|include))\b", re.I)
 MAX_FILES = 2000
 MAX_LIST = 10
+# Heuristic only: no source gives a universal limit for always-loaded skill/agent metadata. Raise or lower it per runtime.
+CONTEXT_POOL_LARGE_TOKENS = 10_000
+POOL_TOP_ITEMS = 20
+POOL_TOP_PAIRS = 5
 
 
 @functools.lru_cache(maxsize=512)
@@ -249,7 +255,8 @@ def audit_skill(d: Path) -> tuple[dict, list[Finding]]:
     if fm is None:
         add("no-frontmatter", "SKILL.md has no YAML frontmatter", "confirmed", "high",
             "The spec requires `name` and `description` in frontmatter.")
-        return info, f + security.scan_skill(d)
+        sec = security.scan_skill(d)
+        return info, f + sec + hidden.scan_skill(d, {}, sec)
     name, desc = fm.get("name"), fm.get("description")
     info["name"], info["description"] = name, desc
     if not isinstance(name, str) or not name:
@@ -335,7 +342,9 @@ def audit_skill(d: Path) -> tuple[dict, list[Finding]]:
             "Machine- or project-specific paths make a shared/global skill non-portable (may be a deliberate condition).",
             hits[:5], "Use relative paths or describe the condition instead of a fixed path.")
     f += _deep_checks(d, sk, fm, text, body, info)
-    f += security.scan_skill(d)
+    sec = security.scan_skill(d)
+    f += sec
+    f += hidden.scan_skill(d, fm, sec)
     compat, pf = portability.scan_skill(d, fm, body)
     f += pf
     info["_compat"] = compat
@@ -529,6 +538,7 @@ def _deep_checks(d: Path, sk: Path, fm: dict, text: str, body: str, info: dict) 
     texts = {p: t for p in files if (t := _read_text(p)) is not None}
     texts[sk] = text
     f = _structure_findings(d, sk, fm, files, texts)
+    f += lint.scan_skill(d, sk, fm, files, texts)
     offset = text.count("\n") - body.count("\n")
     # instruction hints
     mds = [p for p in files if p.suffix.lower() == ".md" and p != sk and p in texts][:300]
@@ -693,6 +703,7 @@ def audit_agent(p: Path) -> tuple[dict, list[Finding]]:
     offset = text.count("\n") - body.count("\n")
     f += instructions.scan(p, body, offset)
     f += security.scan_agent(p, fm, body)
+    f += hidden.scan_agent(p, fm, body)
     compat, pf = portability.scan_agent(p, fm, body)
     f += pf
     info.update({"_text": (fm, body), "_compat": compat, "_doc": (p, body, offset), "_paras": _paragraphs(body, offset, ref)})
@@ -736,8 +747,49 @@ def _cross_owner_duplicates(infos: list[dict]) -> tuple[list[Finding], Metric]:
                        label="cross skill/agent duplicates", source="static")
 
 
+def context_pool(s_infos: list[dict], a_infos: list[dict], threshold: int = CONTEXT_POOL_LARGE_TOKENS) -> tuple[dict, list[Finding]]:
+    """Description tokens for the audited pool, per-item shares and lexical description similarity."""
+    items = []
+    for kind, infos in (("skill", s_infos), ("agent", a_infos)):
+        for i in infos:
+            name = i.get("name") or i.get("dir_name") or Path(i["path"]).stem
+            desc = i.get("description") if isinstance(i.get("description"), str) else ""
+            tokens = est_tokens(desc)
+            items.append({"kind": kind, "name": str(name), "path": i["path"], "tokens": tokens, "_words": _words(desc)})
+    total = sum(x["tokens"] for x in items)
+    pairs = []
+    for a in range(len(items)):
+        for b in range(a + 1, len(items)):
+            x, y = items[a], items[b]
+            if not x["_words"] or not y["_words"]:
+                continue
+            j = len(x["_words"] & y["_words"]) / len(x["_words"] | y["_words"])
+            if j > 0:
+                pairs.append((-j, x["name"], y["name"], x["path"], y["path"]))
+    pairs.sort()
+    ranked = sorted(items, key=lambda x: (-x["tokens"], x["name"], x["path"]))
+    pool = {"skills": len(s_infos), "agents": len(a_infos), "always_loaded_tokens": total, "token_status": "estimated",
+            "threshold_tokens": threshold,
+            "per_item": [{"kind": x["kind"], "name": x["name"], "path": x["path"], "tokens": x["tokens"],
+                          "share": x["tokens"] / total if total else 0.0} for x in ranked],
+            "similar_pairs": [{"a": a, "b": b, "a_path": pa, "b_path": pb, "jaccard": round(-j, 3)}
+                              for j, a, b, pa, pb in pairs[:POOL_TOP_PAIRS]],
+            "similarity_method": "token-set Jaccard of description words (4+ chars); lexical, not semantic",
+            "note": f"{TOKEN_NOTE}; the large-pool threshold ({threshold}) is a heuristic, not a documented limit of any runtime"}
+    found = []
+    if total > threshold:
+        found.append(Finding("context-pool-large", f"Always-loaded metadata of {len(items)} skills/agents is about {total} tokens",
+                             "suspected", "info",
+                             f"Estimated description tokens exceed the configured heuristic of {threshold}. Actual loading depends "
+                             "on the runtime; this threshold is not a universal limit.",
+                             [x["path"] for x in ranked[:3]],
+                             "Check whether every installed skill/agent is needed in this setup; shorten the largest descriptions.",
+                             target="pool", verification_method="re-run audit"))
+    return pool, found
+
+
 def audit_paths(skill_dirs: list[Path], agent_files: list[Path], roots: list[Path] | None = None,
-                deep: bool = False) -> dict:
+                deep: bool = False, pool_threshold: int | None = None) -> dict:
     s_infos, findings, metrics, compat = [], [], [], {}
     for p in broken_symlinks(roots or []):
         findings.append(Finding("broken-symlink", f"Broken symlink: {p.name}", "confirmed", "medium",
@@ -776,6 +828,8 @@ def audit_paths(skill_dirs: list[Path], agent_files: list[Path], roots: list[Pat
                               "estimated", "context_efficiency", label="metadata of all audited skills", source="static"))
     if s_infos or a_infos:
         metrics.append(dup_metric)
+    pool, pool_findings = context_pool(s_infos, a_infos, CONTEXT_POOL_LARGE_TOKENS if pool_threshold is None else pool_threshold)
+    findings += pool_findings
     for i in s_infos:
         i.pop("_always", None)
     arch_findings, graph = architecture.analyze_agents(a_infos, agent_texts, s_infos)
@@ -790,4 +844,5 @@ def audit_paths(skill_dirs: list[Path], agent_files: list[Path], roots: list[Pat
     uniq.sort(key=lambda x: (sev.get(x.severity, 9), x.id))
     return {"kind": "audit", "skills": s_infos, "agents": a_infos, "findings": [asdict(x) for x in uniq],
             "review_queue": _review_queue(s_infos, uniq), "token_note": TOKEN_NOTE,
-            "metrics": [asdict(m) for m in metrics], "compatibility": compat, "graph": graph}
+            "metrics": [asdict(m) for m in metrics], "compatibility": compat, "graph": graph,
+            "context_pool": pool}

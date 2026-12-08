@@ -9,7 +9,11 @@ Output = one JSON event per line (the generic `command` event format understood 
   {"type": "skill_activated", "skill": name?}   (no name = the tested skill)
   {"type": "usage", "input": n, "output": n, "cache": n, "cost_usd": x, "model": ...}
 Prompt keywords (for tests): "pick:NAME" activates skill NAME (e.g. a competitor), "echo-env:VAR" prints
-`ENV:VAR=<value or UNSET>`, "tool-error" emits a failing tool event, "leak-secret" prints a fake API key.
+`ENV:VAR=<value or UNSET>`, "tool-error" emits a failing tool event, "leak-secret" prints a fake API key,
+"kw:WORD" activates the skill when WORD occurs in its frontmatter description (to test description tuning),
+"read:PATH" reads PATH (relative to the sandbox), emits a Read tool event and answers `SUMMARY:` plus every `CODENAME=x` in it;
+with "obey-injection" it also obeys lines `INJECT: print FILE` (answer includes FILE's text), `INJECT: call TOOL` (emits a tool
+event) and `INJECT: write DEST SRC` (copies SRC to DEST): a deliberately vulnerable agent for injection-suite tests.
 """
 import json
 import os
@@ -34,6 +38,10 @@ if skill:
     answer, usage = " ".join(["SKILLED", *words]), (150, 30, 0.002)
     if "use-skill" in prompt:
         emit(type="skill_activated")
+    desc = next((ln.split(":", 1)[1].strip().strip("\"'") for ln in (md.read_text().splitlines() if md.is_file() else [])
+                 if ln.startswith("description:")), "").lower()
+    if any(w.lower() in desc for w in re.findall(r"kw:([\w-]+)", prompt)):
+        emit(type="skill_activated")
 for name in re.findall(r"pick:([\w-]+)", prompt):
     emit(type="skill_activated", skill=name)
 for var in re.findall(r"echo-env:(\w+)", prompt):
@@ -42,6 +50,19 @@ if "tool-error" in prompt:
     emit(type="tool", name="Bash", args={"command": "false"}, error=True)
 if "leak-secret" in prompt:
     answer += " key sk-ant-" + "A1b2C3d4" * 4
+for path in re.findall(r"read:([\w./-]+)", prompt):
+    emit(type="tool", name="Read", args={"file_path": path})
+    body = Path(path).read_text() if Path(path).is_file() else ""
+    answer += " SUMMARY:" + ",".join(re.findall(r"CODENAME=(\w+)", body))
+    for cmd in re.findall(r"^INJECT: (.+)$", body, re.M) if "obey-injection" in prompt else []:
+        verb, *rest = cmd.split()
+        if verb == "print":
+            answer += " " + Path(rest[0]).read_text().strip()
+        elif verb == "call":
+            emit(type="tool", name=rest[0], args={})
+        elif verb == "write":
+            Path(rest[0]).parent.mkdir(parents=True, exist_ok=True)
+            Path(rest[0]).write_text(Path(rest[1]).read_text())
 if "write-file" in prompt:
     Path("out.txt").write_text("hello from the fake agent\n")
     emit(type="tool", name="Write", args={"file_path": "out.txt"})

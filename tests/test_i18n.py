@@ -50,7 +50,8 @@ def test_every_key_the_page_uses_exists():
 def test_no_ui_prose_hardcoded_in_page_code():
     lits = set(re.findall(r"'((?:[^'\\\n]|\\.)*)'", JS))
     prose = {x for x in lits if re.search(r"[A-Za-z]{3,}\s+[A-Za-z]{2,}", x)}
-    css_or_code = {"muted mono", "agent ambiguous", "btn pri", "msg er", "hint mono", "use strict", "border-bottom:1px solid var(--line)"}
+    css_or_code = {"muted mono", "agent ambiguous", "btn pri", "msg er", "hint mono", "use strict", "border-bottom:1px solid var(--line)",
+                   "bfill est", "bfill hatch", "facts kv", "brow band", "est hatch", "ibtn cp", "panel chart"}  # CSS class lists of the chart code
     assert not [x for x in prose - css_or_code if not x.startswith(("M", "d", "node ", "edge ", "item ", "bd ", "chip", "card", "bar-row", "fb-body"))]
 
 

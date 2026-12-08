@@ -358,7 +358,7 @@ def test_verify_state_sync_marks_targets_verified_and_report_counts_coverage(tmp
     assert view["skipped_by_reason"] == {"unsupported_location": 1, "over_budget": 1}
     assert view["cost"]["calls"] == imp["campaign"]["cost"]["calls"] + 70 and view["cost"]["usd"] == pytest.approx(0.5 + imp["campaign"]["cost"]["usd_reported"])
     html = report_html.render_html({"kind": "report", "audit": None, "trace": None, "bench": None}, imp, lang="vi")
-    assert "camp.line" in html and "Chi\\u1ebfn d\\u1ecbch" in html
+    assert "chart.camp" in html and "Ph\\u1ea1m vi chi\\u1ebfn d\\u1ecbch" in html
 
 
 # ------------------------------------------------------------------ CLI

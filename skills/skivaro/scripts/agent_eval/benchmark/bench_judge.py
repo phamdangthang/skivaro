@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_eval.benchmark import bench
@@ -24,6 +25,7 @@ JUDGE_KEYS = {"runtime", "model", "command", "max_usd", "allow_same_model"}
 MIN_CALIBRATION = 30  # labelled rows needed before a verdict means anything
 MIN_PER_CLASS = 5  # human passes and human fails each
 MAX_ERROR_SHARE = 0.10  # judge failures (no parseable verdict) tolerated before calibration is inconclusive
+CALIBRATION_KAPPA_FLOOR = 0.6  # same kappa as the `usable` verdict
 MAX_CHARS = 20_000
 TIMEOUT_S = 120
 DEFAULT_MAX_USD = 0.2
@@ -225,12 +227,70 @@ def calibrate(labels_path: str | Path, suite: dict) -> dict:
         verdict = "unusable"
     else:
         verdict = "usable" if k >= 0.6 and abs(bias) <= 10 else "weak"
-    return {"kind": "judge-calibration", "n": n, "errors": errors,
+    return {"kind": "judge-calibration", "created": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "judge": {"runtime": suite["judge"]["runtime"], "model": suite["judge"].get("model")}, "n": n, "errors": errors,
             "agreement_pct": None if not n else round(100 * sum(1 for a, b in pairs if a == b) / n, 1),
             "agreement_ci95": None if ci is None else [round(100 * ci[0], 1), round(100 * ci[1], 1)], "kappa": k,
             "judge_pass_rate": None if jr is None else round(jr, 1), "human_pass_rate": None if hr is None else round(hr, 1),
             "bias_pp": bias, "verdict": verdict,
             "message": "need " + "; ".join(missing) if missing else None}
+
+
+# ------------------------------------------------------------------ calibration as a gate
+def default_calibration_paths() -> list[Path]:
+    """Project `.skivaro/calibration.json`, then the user-level one. First existing file wins."""
+    return [Path(".skivaro") / "calibration.json", Path.home() / ".skivaro" / "calibration.json"]
+
+
+def load_calibration(path: str | Path | None = None) -> tuple[list[dict], str | None]:
+    """(calibration results, source path). `path` is a `judge-calibrate -o` file (one result, a list, or {"calibrations": [...]});
+    without it the default locations are tried. Nothing found -> ([], None). An explicit unreadable file raises SuiteError."""
+    cands = [Path(path)] if path else [p for p in default_calibration_paths() if p.is_file()][:1]
+    if not cands:
+        return [], None
+    try:
+        raw = json.loads(cands[0].read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        if path:
+            raise bench.SuiteError(f"cannot read calibration {path}: {e}") from None
+        return [], None
+    items = raw.get("calibrations") if isinstance(raw, dict) and "calibrations" in raw else raw
+    items = items if isinstance(items, list) else [items]
+    out = [c for c in items if isinstance(c, dict) and c.get("kind") == "judge-calibration"]
+    if path and not out:
+        raise bench.SuiteError(f"{path} holds no judge-calibration result (write one with `skivaro judge-calibrate ... -o`)")
+    return out, str(cands[0])
+
+
+def calibration_record(cals: list[dict] | dict | None, runtime: str | None, model: str | None,
+                       floor: float = CALIBRATION_KAPPA_FLOOR, source: str | None = None) -> dict:
+    """The `calibration` field of a judgement: the best matching result for this judge identity (runtime and model must
+    be equal; a file without a recorded identity never matches). Calibrated needs a sufficient sample (not
+    `insufficient_sample`) and kappa >= floor. Canaries are NOT calibration and are not consulted here."""
+    cals = [cals] if isinstance(cals, dict) else list(cals or [])
+    ident = {"runtime": runtime, "model": model}
+    rec = {"calibrated": False, "n": None, "kappa": None, "agreement_ci": None, "labels_date": None, "judge_identity": ident,
+           "kappa_floor": floor, "prevalence_human_pass_pct": None, "source": source, "reason": None}
+    match = [c for c in cals if isinstance(c.get("judge"), dict)
+             and (c["judge"].get("runtime"), c["judge"].get("model")) == (runtime, model)]
+    if not match:
+        rec["reason"] = ("no calibration supplied" if not cals else
+                         f"no calibration for judge {runtime}/{model or 'default'} (a calibration only covers the judge identity it was measured on)")
+        return rec
+    c = max(match, key=lambda x: str(x.get("created") or ""))
+    k = c.get("kappa")
+    rec.update(n=c.get("n"), kappa=k, agreement_ci=c.get("agreement_ci95"), labels_date=c.get("created"),
+               prevalence_human_pass_pct=c.get("human_pass_rate"))
+    if c.get("verdict") == "insufficient_sample" or not isinstance(c.get("n"), int) or c["n"] < MIN_CALIBRATION:
+        rec["reason"] = f"calibration sample too small (need {MIN_CALIBRATION} labelled rows, {MIN_PER_CLASS} per class)"
+    elif not isinstance(k, (int, float)) or isinstance(k, bool) or k < floor:
+        rec["reason"] = f"calibration kappa {k} is below the floor {floor}"
+    else:
+        rec["calibrated"] = True
+        hp = c.get("human_pass_rate")
+        if isinstance(hp, (int, float)) and (hp < 20 or hp > 80):
+            rec["prevalence_warning"] = f"human labels are {hp}% pass: kappa is unstable with imbalanced labels"
+    return rec
 
 
 def text_summary(res: dict) -> str:

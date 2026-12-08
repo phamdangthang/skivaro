@@ -340,6 +340,12 @@ def plan_text(res: dict) -> str:
     if p["same_family_judge"]:
         L.append("  proposer and judge share a model family: proposals are capped at `suspected` "
                  "(use --judge-runtime/--judge-model for another family so judge_supported is reachable)")
+    if p.get("panel"):
+        L.append("  judge panel " + ", ".join(f"{m['label']} ({m['family']})" for m in p["panel"]["members"]) +
+                 f": borderline items only, up to {p['panel_calls_per_proposal_max']} more calls per proposal, not included in the call estimates")
+        L += [f"  warning: {w}" for w in p["panel"]["warnings"]]
+    if "calibration" in p:
+        L.append("  " + imp.calibration_text(p["calibration"], p["allow_uncalibrated"]))
     if not p["canary"]:
         L.append("  canaries off: proposals are capped at `needs_human_review`")
     elif p["canary_cached"]:
@@ -384,7 +390,8 @@ def build_result(state: dict, ranked: list[dict], skipped: list[dict], plan: dic
     skipped_targets = [{"path": r["path"], "reason": r["reason"], "detail": r.get("detail")} for r in state["targets"].values()
                        if r["status"] == "skipped"]
     res = {"kind": "improvements", "schema_version": SCHEMA_VERSION, "created": _now(), "dry_run": not yes, "plan": plan,
-           "provider": {"proposer": plan["proposer"], "judge": plan["judge"]}, "proposals": state["proposals"],
+           "provider": {"proposer": plan["proposer"], "judge": plan["judge"]},
+           "judge": imp.judge_block(plan, state["judgements"], dry_run=not yes), "proposals": state["proposals"],
            "judgements": state["judgements"], "advisories": state["advisories"], "canary": canary_rec,
            "targets": [{k: t[k] for k in ("path", "kind", "name", "sha256", "bytes", "est_tokens", "proposal_kinds", "score", "rank",
                                           "set_level")} for t in ranked],
@@ -422,7 +429,9 @@ def run_campaign(bundle: dict, *, runtime: str, model: str | None = None, judge_
                  max_total_usd: float = DEFAULT_MAX_TOTAL_USD, abort_usd: float = DEFAULT_ABORT_USD,
                  max_usd: float = DEFAULT_MAX_USD, canary: bool = True, exclude=(), min_score: float = DEFAULT_MIN_SCORE,
                  set_level: bool = True, yes: bool = False, runner=None, judge_runner=None, state_path: Path | str | None = None,
-                 retry_failed: bool = False, restart: bool = False, on_wave=None, emit=None) -> dict:
+                 retry_failed: bool = False, restart: bool = False, on_wave=None, emit=None,
+                 calibration=None, calibration_source: str | None = None, calibration_floor: float = imp.bench_judge.CALIBRATION_KAPPA_FLOOR,
+                 allow_uncalibrated: bool = False, judge_panel=None, panel_runners: dict | None = None) -> dict:
     """Plan (dry run) or execute the whole-set campaign.
 
     Without `yes` nothing is called, no state is written and the result carries the ranked plan (`dry_run: true`).
@@ -431,6 +440,7 @@ def run_campaign(bundle: dict, *, runtime: str, model: str | None = None, judge_
     if wave_size < 1 or call_cap_total < 1 or (max_waves is not None and max_waves < 1) or (call_cap is not None and call_cap < 1):
         raise ValueError("wave_size, max_waves, call_cap and call_cap_total must be at least 1")
     emit = emit or (lambda s: print(s, file=sys.stderr))
+    panel, panel_warnings = jmod.parse_panel(judge_panel)
     jr_name, jm = judge_runtime or runtime, judge_model if judge_runtime or judge_model else model
     state_path = Path(state_path) if state_path else None
     ranked, skipped = rank_targets(bundle, exclude=exclude, min_score=min_score, set_level=set_level)
@@ -440,6 +450,12 @@ def run_campaign(bundle: dict, *, runtime: str, model: str | None = None, judge_
     plan = build_plan(ranked, skipped, state, runtime=runtime, model=model, judge_runtime=jr_name, judge_model=jm, wave_size=wave_size,
                       max_waves=max_waves, call_cap=call_cap, call_cap_total=call_cap_total, max_usd=max_usd, canary=canary,
                       retry_failed=retry_failed, min_score=min_score, max_total_usd=max_total_usd, abort_usd=abort_usd)
+    cal_rec = imp.bench_judge.calibration_record(calibration, jr_name, jm, calibration_floor, calibration_source)
+    plan.update(calibration=cal_rec, allow_uncalibrated=allow_uncalibrated,
+                panel={"members": [{k: m[k] for k in ("label", "runtime", "model", "family")} for m in panel], "warnings": panel_warnings,
+                       "note": "runs only on borderline items; its calls count against the wave and total call caps and are NOT in the estimates above"}
+                if panel else None,
+                panel_calls_per_proposal_max=jmod.PANEL_CALLS_PER_MEMBER * len(panel))
     sig = _judge_sig(jr_name, jm)
     cached = state["canaries"].get(sig)
     canary_rec = cached["record"] if cached else None
@@ -475,6 +491,9 @@ def run_campaign(bundle: dict, *, runtime: str, model: str | None = None, judge_
     def judge_ctx() -> dict:
         cap, why = _set_caps(plan, canary_state)
         return {"proposer": plan["proposer"], "canary_state": canary_state, "cap": cap, "cap_reason": why, "judge_info": jinfo,
+                "calibration": cal_rec, "allow_uncalibrated": allow_uncalibrated,
+                "panel": [{**m, "runner": (panel_runners or {}).get(m["label"]) or jmod.make_runner(m["runtime"], m["model"], max_usd)}
+                          for m in panel],
                 "judge_sig": json.dumps([jr_name, jm, jinfo["prompt_sha256"]])}
 
     cache: dict = {}

@@ -121,3 +121,45 @@ def test_cli(tmp_path, monkeypatch, capsys):
     args = ap.parse_args(["judge-calibrate", str(lab), "--suite", str(s), "--yes", "-o", str(out)])
     assert args.fn(args) == 0 and json.loads(out.read_text())["verdict"] == "insufficient_sample"
     assert "95% CI" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ calibration as a gate
+def test_calibration_result_records_judge_identity_and_date(tmp_path):
+    rows = [{"text": "GOOD" if i % 2 else "bad", "rubric": "be good", "human_pass": bool(i % 2)} for i in range(40)]
+    lab = tmp_path / "l.jsonl"
+    lab.write_text("\n".join(json.dumps(r) for r in rows))
+    res = bench_judge.calibrate(lab, suite())
+    assert res["judge"] == {"runtime": "command", "model": None} and len(res["created"]) == 10 and res["kappa"] == 1.0
+    out = tmp_path / "cal.json"
+    out.write_text(json.dumps(res))
+    cals, src = bench_judge.load_calibration(out)
+    assert src == str(out) and cals[0]["kind"] == "judge-calibration"
+    rec = bench_judge.calibration_record(cals, "command", None)
+    assert rec["calibrated"] is True and rec["n"] == 40 and rec["labels_date"] == res["created"]
+    assert bench_judge.calibration_record(cals, "claude", None)["calibrated"] is False  # another judge identity
+
+
+def test_calibration_record_floor_and_prevalence():
+    cal = {"kind": "judge-calibration", "created": "2026-12-01", "judge": {"runtime": "claude", "model": "m"}, "n": 35, "kappa": 0.7,
+           "agreement_ci95": [60, 90], "human_pass_rate": 90.0, "verdict": "usable"}
+    rec = bench_judge.calibration_record(cal, "claude", "m")
+    assert rec["calibrated"] and "imbalanced" in rec["prevalence_warning"]
+    assert not bench_judge.calibration_record(cal, "claude", "m", floor=0.75)["calibrated"]
+    assert not bench_judge.calibration_record({**cal, "n": 20}, "claude", "m")["calibrated"]
+    assert bench_judge.calibration_record(None, "claude", "m")["reason"] == "no calibration supplied"
+
+
+def test_load_calibration_defaults_and_errors(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert bench_judge.load_calibration() == ([], None)
+    (tmp_path / "home" / ".skivaro").mkdir(parents=True)
+    f = tmp_path / "home" / ".skivaro" / "calibration.json"
+    f.write_text(json.dumps({"calibrations": [{"kind": "judge-calibration", "n": 1}]}))
+    assert bench_judge.load_calibration()[0][0]["n"] == 1
+    bad = tmp_path / "bad.json"
+    bad.write_text("{}")
+    with pytest.raises(bench.SuiteError, match="no judge-calibration"):
+        bench_judge.load_calibration(bad)
+    with pytest.raises(bench.SuiteError, match="cannot read"):
+        bench_judge.load_calibration(tmp_path / "nope.json")

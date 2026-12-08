@@ -39,7 +39,7 @@ def test_every_static_rule_has_a_labeled_positive_and_a_measured_precision():
 def test_mislabeled_corpus_is_reported_and_fails(tmp_path, capsys):
     d = tmp_path / "skills" / "demo"
     d.mkdir(parents=True)
-    (d / "SKILL.md").write_text("---\nname: demo\ndescription: Use when the user wants a demo of the audit tool.\n---\n# Demo\n\nHi.\n")
+    (d / "SKILL.md").write_text("---\nname: demo\ndescription: Use when the user wants a demo of the audit tool.\n---\n# Notes\n\nHi.\n")
     labels = {"skills": {"skills/demo": {"expect": ["security-secret"]}}, "agents": {}, "groups": {}}
     (tmp_path / "labels.json").write_text(json.dumps(labels))
     assert rp.main(["--corpus", str(tmp_path), "--json"]) == 1
@@ -53,7 +53,7 @@ def test_mislabeled_corpus_is_reported_and_fails(tmp_path, capsys):
 def test_may_ids_count_neither_way_and_unexpected_ids_are_false_positives(tmp_path):
     d = tmp_path / "skills" / "demo"
     d.mkdir(parents=True)
-    (d / "SKILL.md").write_text("---\nname: demo\ndescription: Formats notes.\n---\n# Demo\n")
+    (d / "SKILL.md").write_text("---\nname: demo\ndescription: Formats notes.\n---\n# Notes\n")
     base = {"skills": {"skills/demo": {"expect": ["description-short"], "may": ["description-no-trigger"]}}, "agents": {}, "groups": {}}
     (tmp_path / "labels.json").write_text(json.dumps(base))
     res = rp.evaluate(tmp_path)

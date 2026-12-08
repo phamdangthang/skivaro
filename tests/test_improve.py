@@ -114,7 +114,8 @@ class Fake:
 
 
 def run_improve(bundle, fake, **kw):
-    args = dict(runtime="claude", model="sonnet", judge_runtime="omp", judge_model="gpt-x", runner=fake, judge_runner=fake, yes=True)
+    args = dict(runtime="claude", model="sonnet", judge_runtime="omp", judge_model="gpt-x", runner=fake, judge_runner=fake, yes=True,
+                allow_uncalibrated=True)
     args.update(kw)
     return improve.propose_and_judge(bundle, **args)
 
@@ -464,3 +465,173 @@ def test_failed_model_calls_are_counted_and_never_become_verdicts(one):
     assert p["status"] == "needs_human_review"
     assert any("failed" in r or "incomplete" in r for r in p["status_reasons"])
     assert {c["exit"] for c in res["calls"]["log"]} >= {"timeout"}
+
+
+# ------------------------------------------------------------------ judge calibration gate, panel, reliability
+CAL = {"kind": "judge-calibration", "created": "2026-12-01", "judge": {"runtime": "omp", "model": "gpt-x"}, "n": 40, "kappa": 0.72,
+       "agreement_ci95": [70.0, 90.0], "human_pass_rate": 55.0, "verdict": "usable"}
+WEAK = {"kind": "clarify", "rationale": "x", "edits": [{"old_text": "NEVER delete user files.", "new_text": "NEVER delete user files!"}]}
+
+
+def weak_bundle(one):
+    return bundle_for(one[0], ids=("instruction-vague",))
+
+
+def test_uncalibrated_judge_is_capped_and_flagged(one):
+    res = run_improve(one[1], Fake(), allow_uncalibrated=False)
+    (p,) = res["proposals"]
+    assert p["status"] == "needs_human_review" and p["uncalibrated"] is True and p["apply"]["requires_review"] is True
+    assert any("uncalibrated judge" in r and "canaries are a sanity gate" in r for r in p["status_reasons"])
+    j = res["judgements"][0]
+    assert j["uncalibrated"] is True and j["calibration"]["calibrated"] is False and j["decision"] == "judge_supported"
+    assert res["judge"]["calibration"]["calibrated"] is False and res["judge"]["allow_uncalibrated"] is False
+
+
+def test_allow_uncalibrated_keeps_level_but_records_flag(one):
+    res = run_improve(one[1], Fake())
+    (p,) = res["proposals"]
+    assert p["status"] == "judge_supported" and p["uncalibrated"] is True
+    assert any("--allow-uncalibrated" in r for r in p["status_reasons"])
+    assert res["judge"]["allow_uncalibrated"] is True and "[uncalibrated judge]" in improve.summary_text(res)
+
+
+def test_matching_calibration_above_floor_allows_judge_supported(one):
+    res = run_improve(one[1], Fake(), allow_uncalibrated=False, calibration=[CAL], calibration_source="cal.json")
+    (p,) = res["proposals"]
+    assert p["status"] == "judge_supported" and p["uncalibrated"] is False
+    c = res["judgements"][0]["calibration"]
+    assert c == {**c, "calibrated": True, "n": 40, "kappa": 0.72, "agreement_ci": [70.0, 90.0], "labels_date": "2026-12-01",
+                 "judge_identity": {"runtime": "omp", "model": "gpt-x"}, "source": "cal.json"}
+
+
+@pytest.mark.parametrize("cal", [
+    {**CAL, "kappa": 0.59},                                    # below the floor
+    {**CAL, "judge": {"runtime": "omp", "model": "other"}},    # another judge identity
+    {**CAL, "judge": None},                                    # identity unknown
+    {**CAL, "n": 12, "verdict": "insufficient_sample"},        # too few labels
+])
+def test_calibration_that_does_not_qualify_does_not_gate_open(one, cal):
+    res = run_improve(one[1], Fake(), allow_uncalibrated=False, calibration=[cal])
+    assert res["proposals"][0]["status"] == "needs_human_review" and res["proposals"][0]["uncalibrated"] is True
+    assert res["judge"]["calibration"]["reason"]
+
+
+def test_calibration_floor_is_configurable(one):
+    res = run_improve(one[1], Fake(), allow_uncalibrated=False, calibration=[CAL], calibration_floor=0.8)
+    assert res["proposals"][0]["status"] == "needs_human_review"
+
+
+def test_panel_agreement_resolves_borderline_item(one):
+    f = Fake([WEAK])
+    solo = run_improve(weak_bundle(one), Fake([WEAK]), allow_uncalibrated=False, calibration=[CAL])
+    assert solo["proposals"][0]["status"] == "needs_human_review"
+    yes_a, yes_b = Fake(judge="yes"), Fake(judge="yes")
+    res = run_improve(weak_bundle(one), f, allow_uncalibrated=False, calibration=[CAL], judge_panel="claude:sonnet,codex",
+                      panel_runners={"claude:sonnet": yes_a, "codex": yes_b})
+    (p,) = res["proposals"]
+    assert p["status"] == "judge_supported", p["status_reasons"]
+    assert [r for r, _ in yes_a.calls] == ["coverage", "pairwise", "pairwise"]  # borderline item + order flip only; no re-extraction
+    pj = res["judgements"][0]["panel"]
+    assert pj["members"] == ["claude:sonnet", "codex"] and pj["families"] == {"claude:sonnet": "anthropic", "codex": "openai"}
+    assert pj["resolved"]["requirements"] and pj["resolved"]["swap"] is True and res["judgements"][0]["requirements"][0]["final"] in ("weakened", "preserved")
+    members = {c.get("panel_member") for c in res["calls"]["log"]}
+    assert {"claude:sonnet", "codex"} <= members and res["calls"]["used"] == len(res["calls"]["log"])
+
+
+def test_panel_disagreement_needs_human_review(one):
+    res = run_improve(weak_bundle(one), Fake([WEAK]), allow_uncalibrated=False, calibration=[CAL],
+                      judge_panel="claude:sonnet,codex", panel_runners={"claude:sonnet": Fake(judge="yes"), "codex": Fake()})
+    (p,) = res["proposals"]
+    assert p["status"] == "needs_human_review" and any("judge panel disagrees" in r for r in p["status_reasons"])
+
+
+def test_panel_only_runs_on_borderline_items_and_never_rescues_rejections(one):
+    boom = lambda role, prompt: (_ for _ in ()).throw(AssertionError("panel called"))  # noqa: E731
+    res = run_improve(one[1], Fake(), judge_panel="claude:sonnet,codex", panel_runners={"claude:sonnet": boom, "codex": boom})
+    assert res["proposals"][0]["status"] == "judge_supported" and res["judgements"][0]["panel"] is None
+    drop = {"kind": "compress", "rationale": "x", "edits": [{"old_text": "NEVER delete user files.", "new_text": ""}]}
+    res = run_improve(one[1], Fake([drop]), judge_panel="claude:sonnet,codex", panel_runners={"claude:sonnet": boom, "codex": boom})
+    assert res["proposals"][0]["status"] == "rejected"
+
+
+def test_panel_calls_count_against_the_call_cap(one):
+    res = run_improve(weak_bundle(one), Fake([WEAK]), calibration=[CAL], allow_uncalibrated=False, call_cap=9 + 6 + 1,
+                      judge_panel="claude:sonnet,codex", panel_runners={"claude:sonnet": Fake(judge="yes"), "codex": Fake(judge="yes")})
+    assert res["calls"]["used"] == 16
+    (p,) = res["proposals"]
+    assert p["status"] == "needs_human_review" and any("call cap reached before the judge panel" in r for r in p["status_reasons"])
+
+
+def test_same_family_and_unknown_family_panels(one):
+    with pytest.raises(ValueError, match="distinct model families"):
+        j.parse_panel("claude:sonnet,claude:opus")
+    with pytest.raises(ValueError, match="distinct model families"):
+        j.parse_panel("omp:foo,omp:bar")  # unknown families collapse into one
+    members, warns = j.parse_panel("claude,omp:foo")
+    assert [m["family"] for m in members] == ["anthropic", "unknown"] and len(warns) == 1 and "no known model family" in warns[0]
+    with pytest.raises(ValueError, match="at least two"):
+        j.parse_panel("claude")
+    with pytest.raises(ValueError, match="unsupported runtime"):
+        j.parse_panel("gemini,claude")
+    with pytest.raises(ValueError):
+        run_improve(one[1], Fake(), yes=False, judge_panel="claude:sonnet,claude:opus")
+
+
+def test_dry_run_plan_counts_panel_calls_and_calibration(one):
+    res = improve.propose_and_judge(one[1], runtime="claude", judge_runtime="omp", judge_model="gpt-x", yes=False,
+                                    judge_panel="claude:sonnet,codex")
+    p = res["plan"]
+    assert p["panel_calls_per_proposal_max"] == 6 and p["max_calls"] == 9 + 6 + 6 and p["panel"]["members"][1]["family"] == "openai"
+    text = improve.plan_text(res)
+    assert "judge panel claude:sonnet (anthropic), codex (openai)" in text and "judge uncalibrated" in text
+    assert res["judge"]["reliability"] is None
+
+
+def test_reliability_flip_rate_unknown_and_tie_rates():
+    def jd(w1, w2, statuses, delta=100):
+        return {"pairwise": [{"order": "AB", "winner": w1}, {"order": "BA", "winner": w2}], "length_delta": delta,
+                "requirements": [{"final": f, "verdicts": [{"status": a}, {"status": b}]} for f, a, b in statuses]}
+    js = [jd("new", "old", [("disputed", "preserved", "weakened"), ("preserved", "preserved", "preserved")]),
+          jd("tie", "tie", [("unknown", "unknown", "preserved"), ("unverified", "unverified", "dropped")]),
+          jd("tie", "tie", [("preserved", "preserved", "preserved")])]
+    r = j.reliability(js)
+    pc = r["position_consistency"]
+    assert (pc["pairwise_swap_flips"]["k"], pc["pairwise_swap_flips"]["n"]) == (1, 3)
+    assert (pc["coverage_order_flips"]["k"], pc["coverage_order_flips"]["n"]) == (2, 4)  # the unverified pair is not a flip
+    assert r["unknown"]["unknown_requirements"]["k"] == 1 and r["unknown"]["unverified_requirements"]["k"] == 1
+    assert (r["unknown"]["pairwise_ties"]["k"], r["unknown"]["pairwise_ties"]["n"]) == (4, 6)
+    assert r["length_correlation"]["spearman_rho"] is None and "n < 10" in r["length_correlation"]["note"]
+
+
+def test_length_correlation_only_from_ten_judgements():
+    def jd(delta, w):
+        return {"pairwise": [{"order": "AB", "winner": w}], "length_delta": delta, "requirements": []}
+    js = [jd(-d * 10, "new") for d in range(1, 6)] + [jd(d * 10, "old") for d in range(1, 6)]  # longer loses, shorter wins
+    c = j.reliability(js)["length_correlation"]
+    assert c["n"] == 10 and c["spearman_rho"] == -0.87 and c["sign_agreement"]["k"] == 0 and "descriptive" in c["label"]
+    assert j.reliability(js[:9])["length_correlation"]["spearman_rho"] is None
+
+
+def test_unknown_status_is_kept_as_an_explicit_verdict():
+    def runner(role, prompt):
+        return json.dumps({"items": [{"id": "D1", "status": "unknown", "quote": None}]})
+    out = j.coverage(j.Caller(runner, j.Budget(3), []), [{"id": "D1", "text": "t"}], "text", "A", False)
+    assert out["D1"]["status"] == "unknown"
+    assert j.final_status({"status": "unknown"}, {"status": "preserved"}) == "unknown"
+    assert j.final_status({"status": "unknown"}, {"status": "unknown"}) == "unknown"
+
+
+def test_cli_dry_run_shows_calibration_and_rejects_same_family_panel(tmp_path, capsys):
+    d = make_skill(tmp_path)
+    ref = d / "references"
+    ref.mkdir()
+    (ref / "dup.md").write_text(f"# Dup\n\n{PARA}\n")
+    cal = tmp_path / "cal.json"
+    cal.write_text(json.dumps(CAL))
+    assert main(["improve", str(d), "--no-trace", "--runtime", "claude", "--judge-runtime", "omp", "--judge-model", "gpt-x",
+                 "--calibration", str(cal), "--judge-panel", "claude:sonnet,codex"]) == 0
+    out = capsys.readouterr().out
+    assert "judge calibration: calibrated (n=40, kappa 0.72" in out and "judge panel" in out
+    assert main(["improve", str(d), "--no-trace", "--judge-panel", "claude:a,claude:b"]) == 2
+    assert "distinct model families" in capsys.readouterr().err
+    assert main(["improve", str(d), "--no-trace", "--calibration", str(tmp_path / "missing.json")]) == 2

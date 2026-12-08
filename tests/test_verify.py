@@ -47,8 +47,9 @@ def make_doc(tmp, answer="alpha", status="judge_supported", gates=()):
     return {"kind": "improvements", "schema_version": 1, "proposals": [p], "judgements": []}, d / "SKILL.md"
 
 
-def case(cid, ex, *, asserts=("alpha",), rubric=(), trigger_word="use-skill"):
-    return {"id": cid, "prompt": f"{trigger_word} task {cid}", "exercises": ex,
+def case(cid, ex, *, asserts=("alpha",), rubric=(), trigger_word="use-skill", declare=True):
+    ask = f" Your answer must contain: {', '.join(asserts)}." if declare and asserts else ""
+    return {"id": cid, "prompt": f"{trigger_word} task {cid}.{ask}", "exercises": ex,
             "assertions": [{"type": "contains", "value": a} for a in asserts], "rubric": [{"id": f"r{i}", "text": t} for i, t in enumerate(rubric, 1)]}
 
 
@@ -92,7 +93,7 @@ def run(doc, tasks=TWELVE, judge=None, gen=None, **kw):
     gen = gen or Gen(tasks)
     judge = judge or Judge()
     args = dict(runtime="command", command=[sys.executable, FAKE, "{prompt}"], runner=gen, judge_runner=judge, yes=True, cases=12, repeat=2,
-                max_parallel=4, call_cap=100)
+                max_parallel=4, call_cap=100, min_informative=0)
     args.update(kw)
     return V.verify_improvements(doc, **args), gen, judge
 
@@ -173,7 +174,7 @@ def test_judge_is_blinded_swapped_and_deterministic_checks_come_first(tmp_path):
     assert v["status"] == "inconclusive" and v["tasks"]["loss_cases"] == ["c3"]
 
 
-def test_one_lost_task_blocks_verified_even_with_enough_tasks(tmp_path):
+def test_one_partial_loss_can_verify_but_not_strictly(tmp_path):
     doc, _ = make_doc(tmp_path)
 
     class EditedFailsOnce(Judge):
@@ -186,10 +187,11 @@ def test_one_lost_task_blocks_verified_even_with_enough_tasks(tmp_path):
 
     res, *_ = run(doc, judge=EditedFailsOnce())
     v = res["proposals"][0]["verification"]
-    assert v["status"] == "inconclusive" and v["tasks"]["n_tasks"] == 12 and v["tasks"]["losses"] == 1
+    assert v["status"] == "verified" and v["tasks"]["n_tasks"] == 12 and v["tasks"]["losses"] == 1
     assert len(v["tasks"]["loss_cases"]) == 1 and v["tasks"]["loss_cases"][0] in ("c4", "c8", "c12")  # the judged tasks
-    assert any("did worse on task(s): " + v["tasks"]["loss_cases"][0] in r for r in v["reasons"])
-    assert res["proposals"][0]["status"] == "judge_supported"
+    assert v["noninferiority"]["strict_verified"] is False
+    assert any("selected_on_same_trials" in r for r in v["notes"])
+    assert res["proposals"][0]["status"] == "verified"
 
 
 def test_touched_requirement_must_be_exercised(tmp_path):
@@ -331,10 +333,10 @@ CASES = {c: {"id": c, "exercises": ["D1"], "expect_trigger": None, "rubric": []}
 TOUCHED = [{"id": "D1", "text": "t"}]
 
 
-def decide(pairs, planned=12, repeats=2):
-    """pairs = [(task, rep, original_ok, edited_ok)]"""
+def decide(pairs, planned=12, repeats=2, **kw):
     g_, runs = synthetic(pairs)
-    return V.decide(g_, CASES, runs, TOUCHED, "compress", planned_tasks=planned, repeats=repeats, margin_pp=20)
+    kw.setdefault("min_informative", 0)
+    return V.decide(g_, CASES, runs, TOUCHED, "compress", planned_tasks=planned, repeats=repeats, margin_pp=20, **kw)
 
 
 def per_task(spec, reps=2):
@@ -384,7 +386,7 @@ def test_mixed_repeat_outcomes_are_compared_by_task_pass_rate():
     spec.update({t: ([True, True], [True, True]) for t in IDS[4:12]})
     v = decide(per_task(spec))
     assert (v["tasks"]["wins"], v["tasks"]["losses"], v["tasks"]["ties"], v["tasks"]["loss_cases"]) == (1, 1, 10, ["t1"])
-    assert v["status"] == "inconclusive"
+    assert v["status"] == "verified" and not v["noninferiority"]["strict_verified"]
     # without the lost task, a tie and a win on mixed repeats verify
     spec["t1"] = ([True, True], [True, True])
     v = decide(per_task(spec))
@@ -441,3 +443,147 @@ def test_cli_dry_run_prints_plan_and_writes_nothing(tmp_path, capsys):
     assert "DRY RUN" in out and "73 model calls" in out and "not an OS sandbox" in out
     assert json.loads(f.read_text()) == doc
     assert main(["verify", str(f), "--repeat", "1"]) == 2
+
+
+def test_default_informative_gate_and_leak_detection():
+    pairs = [(c, r, True, True) for c in IDS for r in range(2)]
+    v = decide(pairs, min_informative=6)
+    assert v["status"] == "inconclusive"
+    assert v["validity"]["ceiling"] == 12 and v["validity"]["informative"] == 0
+    raw = [case("leak", ["D1"], asserts=("secret",), declare=False),
+           case("declared", ["D1"], asserts=("secret",))]
+    cases, _ = V.validate_cases(raw, {"D1"}, "compress", 2)
+    assert V.undeclared_requirements(cases, "Use SECRET in your answer") == {"leak": ["secret"]}
+
+
+def test_activation_table_is_descriptive_and_handles_unknowns():
+    t = V.stats.activation_table([(True, True), (True, False), (False, False)])
+    assert (t["invoked"]["passed"], t["invoked"]["failed"]) == (1, 1)
+    assert t["not_invoked"]["failed"] == 1 and t["lift_when_invoked_pp"] == 50
+    assert t["descriptive_only"] and not t["causal"]
+
+
+def test_extra_checks_are_in_dry_run_budget(tmp_path):
+    doc, _ = make_doc(tmp_path)
+    res, gen, judge = run(doc, yes=False, reference_check=True, confirm_losses=True, call_cap=200)
+    row = res["verify"]["plan"]["proposals"][0]
+    assert row["reference_calls"] == 12 and row["confirm_calls_max"] == 72
+    assert row["max_calls"] == 157 and not gen.calls and not judge.prompts
+
+
+def test_reference_check_grades_files_and_hides_skill():
+    prompts = []
+    def runner(role, prompt):
+        prompts.append(prompt)
+        return json.dumps({"answer": "done", "files": {"out.txt": "hello"}})
+    raw = [{"id": "f", "prompt": "create out.txt with hello", "exercises": ["D1"],
+            "assertions": [{"type": "file_contains", "value": "out.txt:hello"}]}]
+    cases, _ = V.validate_cases(raw, {"D1"}, "compress", 1)
+    result = V.reference_check(cases, j.Caller(runner, j.Budget(1), []))
+    assert result["solvable"] == ["f"] and result["calls"] == 1
+    assert "create out.txt with hello" in prompts[0] and TEXT not in prompts[0]
+
+
+def test_confirm_losses_uses_fresh_runs_and_call_cap(tmp_path):
+    doc, _ = make_doc(tmp_path)
+    calls = []
+    def fake_suite(suite, **kwargs):
+        calls.append([c["id"] for c in suite["cases"]])
+        runs = []
+        for row in bench.build_matrix(suite):
+            fail = len(calls) == 1 and row["case"] == "c1" and row["variant"] == "candidate"
+            runs.append({**row, "status": "ok", "assertions": [{"passed": not fail}], "activated": True})
+        return {"runs": runs}
+    cases = [case(f"c{i}", ["D3"], asserts=("SKILLED",)) for i in range(1, 13)]
+    res, *_ = run(doc, cases, run_suite_fn=fake_suite, confirm_losses=True, call_cap=200)
+    v = res["proposals"][0]["verification"]
+    assert calls[1] == ["c1"]
+    assert v["confirm_losses"]["not_replicated"] == ["c1"]
+    assert v["confirm_losses"]["calls"] == 4 and res["verify"]["calls"]["used"] <= 200
+
+
+# ------------------------------------------------------------------ undeclared literals are informational; budget planning; reference files
+def test_file_only_literals_are_kept_and_verified(tmp_path):
+    doc, _ = make_doc(tmp_path)
+    hidden = [case(f"c{i}", ["D3"], declare=False) for i in range(1, 13)]  # prompts never mention "alpha": only the file states it
+    res, *_ = run(doc, hidden)
+    v = res["proposals"][0]["verification"]
+    assert v["status"] == "verified", v["reasons"]
+    assert v["tasks"]["n_tasks"] == 12 and v["validity"]["flagged_undeclared"] == 12 and len(v["validity"]["undeclared_requirement"]) == 12
+    assert "excluded_undeclared_requirement" not in v["validity"] and "excluded_from_decision" not in v["validity"]
+    assert "12 flagged" in V.summary_text(res) and "excluded" not in V.summary_text(res).split("tasks:")[1].split("\n")[0]
+
+
+def test_informative_gate_still_applies_to_file_only_tasks(tmp_path):
+    doc, _ = make_doc(tmp_path)
+    hidden = [case(f"c{i}", ["D3"], declare=False) for i in range(1, 13)]
+    res, *_ = run(doc, hidden, min_informative=6)  # every task passes in both arms: all ceiling, none informative
+    v = res["proposals"][0]["verification"]
+    assert v["status"] == "inconclusive" and "informative" in v["reason"] and v["validity"]["flagged_undeclared"] == 12
+
+
+def _three(doc):
+    base = doc["proposals"][0]
+    for pid, saved in (("p_small", 5), ("p_big", 900), ("p_mid", 120)):
+        doc["proposals"].append({**base, "id": pid, "token_delta": {"tokens_saved": saved}})
+    doc["proposals"].pop(0)
+    return doc
+
+
+def test_plan_orders_by_token_saving_and_states_the_cap_that_covers_all(tmp_path):
+    doc, _ = make_doc(tmp_path)
+    doc = _three(doc)
+    res, gen, _ = run(doc, yes=False, call_cap=80)
+    plan = res["verify"]["plan"]
+    assert [r["id"] for r in plan["proposals"]] == ["p_big", "p_mid", "p_small"]
+    assert plan["call_cap_total_needed"] == 3 * 73 and plan["covers_all"] is False and plan["proposals_full"] == 1
+    text = V.summary_text(res)
+    assert "--call-cap-total 219" in text and "verifies only 1 of 3" in text and "needs 73 calls" in text and not gen.calls
+    res, *_ = run(doc, yes=False, call_cap=219)
+    assert res["verify"]["plan"]["covers_all"] is True and "--call-cap-total" not in V.summary_text(res)
+
+
+def test_default_cap_covers_up_to_five_proposals_and_respects_the_usd_cap(tmp_path):
+    doc, _ = make_doc(tmp_path)
+    doc = _three(doc)
+    res, *_ = run(doc, yes=False, call_cap=None)
+    assert res["verify"]["plan"]["call_cap"] == 219 and res["verify"]["plan"]["covers_all"] is True
+    res1, *_ = run(make_doc(tmp_path / "one")[0], yes=False, call_cap=None)
+    assert res1["verify"]["plan"]["call_cap"] == V.DEFAULT_CALL_CAP  # never below the old default
+    doc["verify"] = {"calls": {"used": 50, "cap": 80, "log": []}, "usd": {"reported_total": 5.0}}  # $0.10 per call observed
+    res, *_ = run(doc, yes=False, call_cap=None, max_total_usd=10.0)
+    plan = res["verify"]["plan"]
+    assert plan["call_cap"] == 100 and plan["usd_per_call_observed"] == 0.1
+    assert plan["estimated_usd"] == round(plan["max_calls"] * 0.1, 2) and "estimate $" in V.summary_text(res)
+
+
+def _reference_doc(tmp_path, tasks_text):
+    doc, md = make_doc(tmp_path)
+    ref = md.parent / "references" / "api.md"
+    ref.parent.mkdir()
+    old = "# API\nMUST send header X-Token: zeta9.\nALWAYS retry twice.\n"
+    ref.write_text(old, encoding="utf-8")
+    edits, errs = g.build_edits(old, [{"old_text": "ALWAYS retry twice.", "new_text": "Always retry twice."}])
+    assert not errs
+    new = g.apply_edits(old, edits)
+    p = doc["proposals"][0]
+    items = [{"id": r["id"], "text": r["text"], "source": "deterministic", "final": "preserved", "start_line": r["old_span"]["start_line"]}
+             for r in j.det_requirements(old)]
+    p.update(target_path=str(ref), target={"path": str(ref), "kind": "skill"}, base_sha256=sha(old), edits=edits, result_sha256=sha(new),
+             patch={"diff": g.unified_diff(old, new, "api.md")}, requirements={"items": items})
+    return doc, items
+
+
+def test_reference_file_tasks_that_never_need_the_file_are_skipped_before_arms(tmp_path):
+    doc, items = _reference_doc(tmp_path, None)
+    ids = [r["id"] for r in items]
+    tasks = [case(f"c{i}", ids[:1], asserts=("unrelated-word",)) for i in range(1, 13)]
+    res, gen, _ = run(doc, tasks)
+    v = res["proposals"][0]["verification"]
+    assert v["status"] == "unsupported" and v["reason_code"] == "reference_not_exercised" and v["reason"].startswith("reference_not_exercised")
+    assert v["calls"]["runs"] == 0 and res["verify"]["calls"]["used"] == 1 and len(gen.calls) == 1 and "reference file" in gen.calls[0][1].lower()
+    assert res["proposals"][0]["status"] == "judge_supported"  # claim untouched
+    tasks = [case(f"c{i}", ids[:1], asserts=("zeta9",), declare=False) for i in range(1, 13)]
+    res, *_ = run(doc, tasks)
+    v = res["proposals"][0]["verification"]
+    assert v.get("reason_code") != "reference_not_exercised" and v["calls"]["runs"] == 48 and v["validity"]["flagged_undeclared"] == 12

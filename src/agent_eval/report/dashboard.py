@@ -769,6 +769,22 @@ def _test_counts(bench: dict | None) -> str:
     return f"{sum(1 for x in known if x)}/{len(known)}" if known else "N/A"
 
 
+def _pool_notes(audit: dict | None) -> list[str]:
+    """One compact line about the always-loaded metadata of every audited skill/agent (estimated tokens)."""
+    pool = (audit or {}).get("context_pool")
+    if not isinstance(pool, dict) or not (pool.get("skills") or pool.get("agents")):
+        return []
+    line = (f"Context pool (estimated): {pool.get('skills', 0)} skills + {pool.get('agents', 0)} agents, "
+            f"~{_num(pool.get('always_loaded_tokens'))} always-loaded tokens")
+    top = (pool.get("per_item") or [None])[0]
+    if top:
+        line += f"; largest {top.get('name')} {float(top.get('share') or 0):.0%}"
+    pair = (pool.get("similar_pairs") or [None])[0]
+    if pair:
+        line += f"; most similar descriptions {pair.get('a')} / {pair.get('b')} (Jaccard {float(pair.get('jaccard') or 0):.2f})"
+    return [line + "."]
+
+
 def _limitations(b: dict) -> list[str]:
     audit, trace, bench = b.get("audit"), b.get("trace"), b.get("bench")
     out = []
@@ -885,7 +901,7 @@ def sections(b: dict, detail: str = "summary", now: datetime | None = None) -> t
     has_cost = any("ost" in r[0] for r in prim)
     km = _key_metrics(b) if full else _key_metrics(b, 6, [i for i in _DIAG_IDS if not (has_cost and i == "estimated_cost_usd")])
     secs.append({"title": "Diagnostics (supporting metrics, not goals)", "header": ["Group", "Metric", "Value", "Status", "Coverage"],
-                 "rows": km or [["-", "no metrics available", "N/A", "unavailable", "-"]], "notes": []})
+                 "rows": km or [["-", "no metrics available", "N/A", "unavailable", "-"]], "notes": _pool_notes(audit)})
     us, tl = _usage(b, 2 if full else 0), _tools(b)
     if us:
         secs.append({"title": "Usage by runtime / model", "header": ["Runtime / model", "Sessions", "Calls", "Input", "Output", "Cache read", "Cost"],

@@ -631,16 +631,18 @@ def main(argv: list[str] | None = None) -> int:
     from agent_eval.benchmark import bench_ablate
     from agent_eval.benchmark import bench_gen
     from agent_eval.benchmark import bench_judge
+    from agent_eval.benchmark import tune_description
     from agent_eval.trace import case_candidates
     from agent_eval.improve import improve
-    from agent_eval.integrations import langfuse_import
+    from agent_eval.integrations import langfuse_import, otel_import, promptfoo_import
     from agent_eval.report import score
     from agent_eval.improve import semantic_eval
     from agent_eval.improve import verify
     from agent_eval.trace import telemetry
 
     for mod in (bench, bench_ablate, bench_judge, bench_gen, apply_server, improve, telemetry, semantic_eval,
-                agent_ablate, score, behavior_eval, case_candidates, langfuse_import, verify):
+                agent_ablate, score, behavior_eval, case_candidates, langfuse_import, otel_import, promptfoo_import,
+                verify, tune_description):
         mod.register(sub)
     from agent_eval import install_commands
 

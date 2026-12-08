@@ -7,7 +7,9 @@ by (case, runtime, model) and tested with an exact two-sided sign test, and an i
 
 from __future__ import annotations
 
+import hashlib
 import math
+import random
 from collections import defaultdict
 
 Z95 = 1.959963984540054
@@ -145,3 +147,72 @@ def simulate_reliability(p: float | None, k: int) -> dict:
     if p is None or not 0 <= p <= 1 or k < 1:
         return {"p": p, "k": k, "pass_at_k": None, "pass_hat_k": None}
     return {"p": p, "k": k, "pass_at_k": round(1 - (1 - p) ** k, 4), "pass_hat_k": round(p ** k, 4)}
+
+
+# ------------------------------------------------------------------ paired, task-clustered non-inferiority
+Z80 = 0.8416212335729143
+_T95 = (6.314, 2.920, 2.353, 2.132, 2.015, 1.943, 1.895, 1.860, 1.833, 1.812, 1.796, 1.782, 1.771, 1.761, 1.753,
+        1.746, 1.740, 1.734, 1.729, 1.725, 1.721, 1.717, 1.714, 1.711, 1.708, 1.706, 1.703, 1.701, 1.699, 1.697)
+BOOTSTRAP_RESAMPLES = 1000
+
+
+def t95(df: int) -> float:
+    """One-sided 95% Student-t critical value (table to 30 df, then shrunk toward the normal 1.645)."""
+    if df < 1:
+        raise ValueError("df must be >= 1")
+    return _T95[df - 1] if df <= 30 else 1.6448536269514722 + (_T95[-1] - 1.6448536269514722) * 30 / df
+
+
+def paired_noninferiority(diffs: list[float], margin: float, *, resamples: int = BOOTSTRAP_RESAMPLES) -> dict:
+    """One-sided 95% lower confidence bound of the mean of per-TASK paired differences ``diffs`` (edited rate - original rate).
+
+    The cluster is the task: repeats are already averaged inside each ``d_i``. The bound is the SMALLER of the Student-t bound and
+    a percentile-bootstrap bound over tasks (the bootstrap alone is anticonservative with ~12 tasks). The bootstrap is deterministic
+    (seeded from the data). It is only computed when the t bound already clears ``-margin``; otherwise the t bound is reported and the
+    verdict is the same. ``noninferior`` is lower >= -margin (``margin`` is a fraction). Approximate: independent tasks assumed."""
+    n = len(diffs)
+    if n < 2:
+        return {"n": n, "mean_diff": None if not n else round(diffs[0], 6), "sd": None, "ci_lower": None, "ci_lower_t": None,
+                "ci_lower_bootstrap": None, "noninferior": None, "ci_method": "none"}
+    mean = sum(diffs) / n
+    sd = math.sqrt(sum((d - mean) ** 2 for d in diffs) / (n - 1))
+    t_low = mean - t95(n - 1) * sd / math.sqrt(n) if sd > 0 else mean
+    boot_low, low, how = None, t_low, "t"
+    if sd > 0 and t_low >= -margin:
+        seed = int(hashlib.sha256(repr(sorted(diffs)).encode()).hexdigest()[:12], 16)
+        rng = random.Random(seed)
+        means = sorted(sum(rng.choices(diffs, k=n)) / n for _ in range(resamples))
+        boot_low = means[int(0.05 * resamples)]
+        low, how = min(t_low, boot_low), "min(t, task-bootstrap)"
+    return {"n": n, "mean_diff": round(mean, 6), "sd": round(sd, 6), "ci_lower": round(low, 6), "ci_lower_t": round(t_low, 6),
+            "ci_lower_bootstrap": None if boot_low is None else round(boot_low, 6), "noninferior": low >= -margin, "ci_method": how}
+
+
+def min_detectable_loss(n_tasks: int, repeats: int, observed_sd: float | None = None) -> dict:
+    """APPROXIMATE smallest true mean loss (fraction) a one-sided 5% test over ``n_tasks`` tasks would catch with 80% power.
+
+    ``worst_case`` assumes two independent arms at p=0.5 per task (sd of a task difference = sqrt(0.5/repeats)); ``observed`` uses the
+    measured sd of task differences and is None when that sd is 0 or unavailable. Planning numbers, not guarantees."""
+    if n_tasks < 2 or repeats < 1:
+        return {"worst_case": None, "observed": None, "approximate": True}
+    k = (t95(n_tasks - 1) + Z80) / math.sqrt(n_tasks)
+    return {"worst_case": round(k * math.sqrt(0.5 / repeats), 4),
+            "observed": round(k * observed_sd, 4) if observed_sd else None, "approximate": True}
+
+
+def activation_table(rows: list[tuple[bool, bool]]) -> dict:
+    """Invoked x pass/fail from ``rows`` of (invoked, passed). DESCRIPTIVE ONLY: activation happens after treatment, so the
+    difference between strata is not a causal effect of the skill."""
+    def cell(sel: list[bool]) -> dict:
+        k, m = sum(sel), len(sel)
+        w = wilson(k, m)
+        return {"n": m, "passed": k, "failed": m - k, "rate": None if not m else round(k / m, 4),
+                "wilson95": None if w is None else [round(w[0], 4), round(w[1], 4)]}
+
+    inv, non = cell([p for i, p in rows if i]), cell([p for i, p in rows if not i])
+    aw = wilson(inv["n"], len(rows))
+    return {"invoked": inv, "not_invoked": non, "n": len(rows),
+            "activation_rate": None if not rows else round(inv["n"] / len(rows), 4),
+            "activation_wilson95": None if aw is None else [round(aw[0], 4), round(aw[1], 4)],
+            "lift_when_invoked_pp": None if inv["rate"] is None or non["rate"] is None else round(100 * (inv["rate"] - non["rate"]), 1),
+            "descriptive_only": True, "causal": False}

@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from agent_eval import redact
+from agent_eval.benchmark import bench
 from agent_eval.audit import static_audit
 from agent_eval.trace.adapters import builtin_adapters
 from agent_eval.schema import Session
@@ -26,6 +27,8 @@ _BLOB_RE = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
 DOC = ("Starter suite generated from past sessions. _observed_trigger is a historical observation, not ground truth: "
        "review each prompt and explicitly set expect_trigger true or false before measuring trigger accuracy. "
        "The assertions are empty: add them before measuring task success. "
+       "Set each case's `class` (explicit, implicit, contextual for positives; negative or near_miss for negatives): at least 40% of "
+       "negatives should be near_miss (share vocabulary with the skill but need something else). Trigger queries run 3x each (repeat). "
        "The deterministic ~70/30 dev/holdout split supports tuning on dev and checking on holdout. "
        "This file contains your own prompts: review and edit it before sharing.")
 
@@ -89,10 +92,22 @@ def build_suite(skill: str, runtime: str | None = None, since: float | None = No
                       "split": "dev" if int(h[8:12], 16) % 100 < DEV_PERCENT else "holdout", "assertions": []})
     runtimes = [runtime] if runtime else sorted({rt for _, rt, _ in pos} or {rt for _, rt, _ in neg})[:1] or ["omp"]
     suite = {"_doc": DOC, "name": f"{skill}-starter", "runtimes": [{"runtime": r, "models": [None]} for r in runtimes],
-             "repeat": 1, "cases": cases}
+             "repeat": bench.TRIGGER_MIN_REPEAT, "cases": cases}
     if skill_dir:
         suite["skill"] = skill_dir
     return suite, stats
+
+
+def design_warnings(n_pos: int, n_neg: int) -> list[str]:
+    """Warnings about the generated trigger set (classes are unlabelled, so near_miss is always 0 here)."""
+    out = []
+    if not n_neg:
+        out.append("no negative cases: false triggers cannot be measured. Add negatives (--negatives) or write them by hand")
+    out.append(f"label every case with `class` before measuring: at least {int(bench.NEAR_MISS_SHARE * 100)}% of negatives should be near_miss "
+               "(same domain or vocabulary as the skill, but another tool is right); unrelated negatives are too easy, and a positive that any "
+               "one-step prompt would satisfy may never trigger a skill. Per-class rates are withheld below "
+               f"{bench.MIN_QUERIES_PER_CLASS} queries per class")
+    return out
 
 
 def find_skill_dir(skill: str, cwd: Path) -> Path | None:
@@ -125,6 +140,8 @@ def cmd_bench_gen(args) -> int:
     print(f"wrote {args.output}: {n_pos} observed activations + {len(suite['cases']) - n_pos} observed non-activations from "
           f"{st['sessions']} session(s); {st['skipped_sensitive_or_empty']} skipped (empty or sensitive-looking prompt)",
           file=sys.stderr)
+    for w in design_warnings(n_pos, len(suite["cases"]) - n_pos):
+        print(f"warning: {w}", file=sys.stderr)
     print("WARNING: the file contains your own (secret-masked) prompts. Review it and do not share it unreviewed. "
           "Assertions are empty: add them before measuring task success.", file=sys.stderr)
     return 0
